@@ -39,6 +39,6 @@ The proposals below are organized by the three requested focus areas. Each file 
 
 ## Other proposal series
 
-- [Turbine wobble recovery (T32–T42)](turbine-wobble/00-index.md) — camera-sync
-  timing recovery, per-camera timestamps, motion-mask loss, and a Fourier-rigid
-  deformation head to recover the 7.11 Hz LEGO turbine wobble in 4DGS.
+- [Turbine wobble recovery](turbine-wobble/00-index.md) — corrected per-camera
+  timing, soft motion components, frozen physical evaluation, artifact forensics,
+  and evidence-gated recovery of the 5.690745 Hz turbine fundamental in 4DGS.

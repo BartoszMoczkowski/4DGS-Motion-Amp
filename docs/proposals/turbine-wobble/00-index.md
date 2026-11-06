@@ -1,14 +1,62 @@
 # Turbine Wobble Recovery — Task Board & Implementation Plan
 
-> **Current Active Direction (Phase 14 — `W0`–`W7`):** Segmentation-free subtle-motion recovery: per-camera timing correction first, continuous soft loss weighting second, and learned low-dimensional soft motion components with a persistent HexPlane residual third.
+> **Current Active Direction (Phase 15 — `W8`–`W16`):** Evidence-gated rescue and redesign. Freeze evaluation and diagnose the existing E3 artifacts first; verify imposed-motion behavior before retraining; then test normalized shared SE(3)/Fourier motion, delayed residuals, and evidence-guided soft segmentation. Real-scene E4 and downstream amplification remain blocked pending explicit gates.
+>
+> **Phase 14 implementation status (`W0`–`W7`):** W0–W6 are implemented and W7 remains deferred. Implementation completion is not a physical-validation pass. The E3 rerun is the best visual motion so far, but its noisy Gaussians, residual outliers, view-dependent optical agreement, timing change, and photometric cost remain unresolved.
 >
 > **Supersedes for implementation:** the binary-ROI / `pure_rigid` / `static_background` route explored in Phase 13 (`r9`–`r14`, documented in [`../../turbine_wobble_r9_attempt_report.md`](../../turbine_wobble_r9_attempt_report.md)). Those runs remain diagnostic evidence, not the architectural baseline.
 >
-> **Verified physical parameters (2026-10-27):** Capture frame rate is **20.004 fps** (not 25 fps), exposure is **1/100 s**, and the true turbine wobble fundamental on the corrected timebase is **5.691 Hz** (not 7.112 Hz). At 20.004 fps, $h_2 = 11.382\text{ Hz}$ and $h_3 = 17.073\text{ Hz}$ exceed the $\approx 10.002\text{ Hz}$ Nyquist limit and must not be enabled for the initial turbine model.
+> **Verified physical parameters (2026-10-27):** Capture frame rate is **20.004025 fps** (not 25 fps), exposure is **1/100 s**, and the true turbine wobble fundamental on the corrected timebase is **5.690745 Hz** (not 7.112 Hz). At this frame rate, the second and third harmonics exceed the approximately **10.002 Hz** per-camera Nyquist limit and must not be enabled for the initial turbine model.
 
 ---
 
-## 1. Active Status Board — Phase 14: Segmentation-Free Programme (`W0`–`W7`)
+## 1. Active Status Board — Phase 15: Evidence-Gated Recovery and Redesign (`W8`–`W16`)
+
+| ID | Task ID | Title & Spec | Depends on | Experiment | Gate before proceeding | Status |
+|---|---|---|---|---|---|---|
+| **W8** | T56 | [Frozen physical-time evaluation and run reconciliation](W8-frozen-evaluation-reconciliation.md) | W2, W6 artifacts | **D0** | Versioned metrics reconcile time, excursion/harmonic, branch, population, and provenance definitions without unexplained baseline changes | **proposed — next** |
+| **W9** | T57 | [Artifact-only noisy-Gaussian forensics and E4 gate](W9-noisy-gaussian-forensics-e4-gate.md) | W8 | **D1** | Noise cause identified/bounded; dispatch parity established; residual outliers explained; explicit E4 decision | **proposed — E4 NO-GO now** |
+| **W10** | T58 | [Imposed-motion forward characterization and gain invariance](W10-imposed-motion-forward-characterization.md) | W8, W9 parity | **S0** | Known amplitude/phase/waveform and exact gain 0/1/$\gamma$ behavior pass through every dispatch consumer | **proposed** |
+| **W11** | T59 | [Staged synthetic recovery and independent real-data observability](W11-synthetic-recovery-observability-audit.md) | W8, W10 | **S1–S8**, **O1** | Perfect-case recovery passes; realistic failure factors isolated; independent real evidence classified with controls | **proposed** |
+| **W12** | T60 | [Normalized shared SE(3)/Fourier motion component](W12-normalized-shared-se3-fourier-motion.md) | W10, W11 | **H1** | One normalized component recovers synthetic motion with stable amplitude/support, covariance consistency, and no static compensation | **proposed** |
+| **W13** | T61 | [Alternating soft membership and delayed residual selection](W13-alternating-membership-delayed-residual.md) | W12 | **H2** | Membership improves held-out evidence without gauge drift; residual does not own, duplicate, or cancel the target | **proposed** |
+| **W14** | T62 | [Evidence-guided candidate generation and soft motion segmentation](W14-evidence-guided-motion-segmentation.md) | W11–W13 | **H3** | Candidates recover synthetic mechanics and remain stable across views/time/seeds/subsets with null and uncertainty reports | **proposed** |
+| **W15** | T63 | [Conditional timing, model-order, and densification refinements](W15-conditional-refinements.md) | W9; relevant W10–W14 gates | Dedicated tests; **E4** only if approved | Every added freedom has a synthetic test and independent real acceptance gate; no bundled multi-factor changes | **conditional** |
+| **W16** | T64 | [Physical validation, selective amplification, and metrology](W16-physical-validation-selective-amplification.md) | W8–W14; triggered W15 | **V1**, **A1**, **M1** | One independently supported component passes static/branch/bootstrap/gain gates; metric claims require independent scale | **blocked pending validation** |
+
+### Dependency and decision graph (Phase 15)
+
+```text
+W8 frozen evaluation ──► W9 artifact forensics ──► dispatch parity ──► W10 imposed forward ──► W11 synthetic + observability
+      │                       │                                                            │
+      │                       └──► E4 readiness ──► W15 conditional refinements             ▼
+      │                                                                            W12 normalized component
+      │                                                                                    │
+      │                                                                                    ▼
+      │                                                                    W13 alternating membership + residual
+      │                                                                                    │
+      │                                                                                    ▼
+      │                                                                    W14 evidence-guided segmentation
+      │                                                                                    │
+      └──────────────────────────── shared metrics and provenance ────────────────────────► W16 validation + selective gain
+```
+
+### Phase 15 execution rules
+
+1. **Artifact diagnostics first:** W8 and W9 begin without a full retrain. Preserve existing artifacts and unrelated working-tree changes.
+2. **E4 and amplification blocked:** Better-looking video alone cannot approve either. W7 trajectory supervision remains deferred.
+3. **Physical time everywhere:** Use per-camera physical seconds and 20.004025 fps diagnostic video; never infer physical frequency from playback metadata.
+4. **Fundamental only initially:** Use 5.690745 Hz and one component plus null. Additional components/harmonics require independent held-out support.
+5. **One dispatch and stable identity:** Training, rendering, extraction, and amplification share deformation behavior; every trajectory report names its population and branch.
+6. **No hard spatial gates:** Keep soft normalized image weights. Null means unassigned, not static or frozen.
+7. **Controlled capacity:** Every offset, drift, harmonic, spline/control freedom, rolling-shutter parameter, split/merge, or residual release needs a dedicated synthetic test and real acceptance gate.
+8. **Minimal justified fixes:** Diagnose first, change one factor, add regression tests, and keep `core` plus orchestrator-vendored implementations synchronized where applicable.
+9. **Three-way outcomes:** Use `PASS`, `FAIL`, or `INCONCLUSIVE` with support and uncertainty. PSNR, configured-frequency peaks, and visual plausibility are not physical proof.
+10. **Independent scale:** The 24.88 mm E3-rerun value is prior-controlled. Pixel validation does not establish metric amplitude.
+
+---
+
+## 2. Completed Status Board — Phase 14: Segmentation-Free Programme (`W0`–`W7`)
 
 | ID | Task ID | Title & Spec | Depends on | Experiment | Gate before proceeding | Status |
 |---|---|---|---|---|---|---|
@@ -17,7 +65,7 @@
 | **W2** | T50 | [Multi-view frequency-domain & trajectory motion evaluation](W2-multiview-motion-evaluation.md) | W1 | Evaluates **E1a/E1b+** | Recovers synthetic complex $Z = A e^{i\phi}$; rejects wrong phase/amplitude even at target frequency; rejects low-$R^2$ optical tracks loudly | **done** |
 | **W3** | T51 | [Continuous normalized soft loss weighting](W3-soft-loss-weighting.md) | W1, W2 | **E2** | Static sequence gives weights $\approx 1.0$; smooth normalized maps ($\mathbb{E}[w]=1$, floor $\ge 1$, cap $10\text{–}20$); no hard masks | **done** |
 | **W4** | T52 | [Fixed-$K$ soft learned motion components](W4-soft-motion-components.md) | W3 | **E3** | Zero-init is exact W3 no-op; densification/prune/checkpoint tests pass; synthetic 1- and 2-mover pilots beat W3 baseline | **done** |
-| **W5** | T53 | [Reversible outer-loop component split/merge](W5-reversible-split-merge.md) | W4 | **E4** | Synthetic $K=1 \to 2$ discovers two movers; static scene adds 0 components; rejected split restores bit-exact prior state | **done** |
+| **W5** | T53 | [Reversible outer-loop component split/merge](W5-reversible-split-merge.md) | W4 | **E4** | Synthetic $K=1 \to 2$ discovers two movers; static scene adds 0 components; rejected split restores bit-exact prior state | **done — real E4 blocked by W9** |
 | **W6** | T54 | [Production integration, streaming render & experiment ladder](W6-production-integration-ladder.md) | W1–W5 | **E1a–E4** ladder | Training/render/`seg_extract`/`amp` deformation parity; streaming bounded-RAM render (no 600-frame OOM); single-factor attribution | **done** |
 | **W7** | T55 | [Optional validated per-track trajectory supervision](W7-validated-trajectory-supervision.md) | W6 | **E5** (contingency) | Off by default; cannot produce scene-wide supervision; enabled only if W4/W5 evidence shows a remaining deficit | **deferred** |
 
@@ -31,7 +79,9 @@ W0 (T48: native baseline audit)
 
 ---
 
-## 2. Compact Run Board & Frozen Experiment Order
+## 3. Compact Run Board & Frozen Experiment Order
+
+**Phase 15 override:** this is the Phase 14 experiment ladder, not authorization to execute E4. Real-scene E4 remains blocked until W9 and the applicable W10/W15 gates pass.
 
 | Run | Work Package | New factor introduced | Required OFF | Primary gate evidence |
 |---|---|---|---|---|
@@ -46,7 +96,7 @@ W0 (T48: native baseline audit)
 
 ---
 
-## 3. Non-Negotiable Model & Engineering Rules
+## 4. Non-Negotiable Model & Engineering Rules
 
 1. **No hard spatial gating:** No binary ROI, bounding box, voxel grid (`roi_voxels.npz`), or thresholded motion mask may decide which Gaussians are allowed to deform. ROIs may be used only for post-hoc diagnostics and plots.
 2. **Hard overrides disabled:** `pure_rigid`, `fourier_head_static_background`, `gated_coarse`, and `bypass_hexplane` are **off** for this programme.
@@ -57,7 +107,7 @@ W0 (T48: native baseline audit)
 
 ---
 
-## 4. Historical & Diagnostic Task Board (Phases 12 & 13)
+## 5. Historical & Diagnostic Task Board (Phases 12 & 13)
 
 > Kept for provenance and reference. See [`../../turbine_wobble_r9_attempt_report.md`](../../turbine_wobble_r9_attempt_report.md) for the full post-mortem of `r9`–`r14`.
 
@@ -82,7 +132,7 @@ W0 (T48: native baseline audit)
 
 ---
 
-## 5. Shared Context Block & Adversarial Review Protocol
+## 6. Shared Context Block & Adversarial Review Protocol
 
 ### Shared Context Block (prepend to every W0–W7 agent prompt)
 
