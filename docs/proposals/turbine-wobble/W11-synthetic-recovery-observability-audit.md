@@ -138,7 +138,9 @@ Interpretation per §5(1): the failure is in **initialization, loss balance, reg
 
 Secondary finding: densification produced ~65% off-surface floaters even in this perfect synthetic scene (21.5k/61k matched to GT surfaces) — the degeneracy W9 documented on real captures is an upstream densification behavior, not data-specific.
 
-Non-convergence check: a 15000-iteration confirmation run (identical except budget) is in flight; phase/axis errors of this structure are not expected to close with budget alone, but the result is recorded either way before the verdict feeds W12.
+Non-convergence check: the 15000-iteration confirmation run (identical except budget, PSNR 34.4) **also fails every recovery gate, worse on amplitude** — ratio 2.93 → 4.19, phase 63° → 35° (different wrong answer), axis still near-orthogonal (cos 0.05), ARI still 0, background component-leakage 0.59 mm p50. The HexPlane residual keeps the background cleanly static (0.009 mm p50); the component smears motion everywhere with undifferentiated responsibilities (q ≈ 0.28–0.29 on both classes). More budget improves appearance while the motion estimate drifts further from GT — under-convergence is ruled out; the defect is in the motion parameterization/loss balance. This closes the S1 question and feeds W12 directly.
+
+**S1 verdict: perfect-case recoverability is NOT established with the current W4 component machinery.** Per the §5 decision logic the failure is model-side (initialization / loss balance / regularization / motion parameterization), while O1 shows the real observation process carries repeatable target-band structure. W12 (normalized shared SE(3)/Fourier motion) is the designated next step, with S2–S8 to be re-run against the redesigned machinery; the synthetic harness and GT contract are reusable as-is.
 
 ### O1 existing-footage audit
 
