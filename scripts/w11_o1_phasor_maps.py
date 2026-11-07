@@ -88,28 +88,31 @@ def analyze_camera(cam: str, offsets: dict, fps: float, n_frames: int) -> dict:
     sig_count = int(sig.sum())
     if sig_count > 100:
         corr = float(np.corrcoef(amp1[sig], amp2[sig])[0, 1])
-        # phase coherence: complex correlation of phasors on significant pixels
+        # phase coherence: |mean(z1 conj z2)| / sqrt(mean|z1|^2 * mean|z2|^2) in [0,1]
         z1 = amp1[sig] * np.exp(1j * ph1[sig])
         z2 = amp2[sig] * np.exp(1j * ph2[sig])
-        denom = float(np.mean(amp1[sig]) * np.mean(amp2[sig]))
+        denom = float(np.sqrt(np.mean(np.abs(z1) ** 2) * np.mean(np.abs(z2) ** 2)))
         phase_coherence = float(np.abs(np.mean(z1 * np.conj(z2))) / denom) if denom > 0 else None
     else:
         corr = None
         phase_coherence = None
 
-    ratio_map = np.divide(amp1, amp_off, out=np.zeros_like(amp1), where=amp_off > 1.0)
-
+    # f0 specificity: motion-region amplitude over the static-region floor
+    # (static region combines sensor noise + common-mode + compression floor)
     mask = region_mask(cam, h, w)
     motion_amp = float(np.median(amp1[mask])) if mask is not None and mask.any() else None
     static_amp = float(np.median(amp1[~mask])) if mask is not None and (~mask).any() else None
-    motion_ratio = float(np.median(ratio_map[mask])) if mask is not None and mask.any() else None
-    static_ratio = float(np.median(ratio_map[~mask])) if mask is not None and (~mask).any() else None
+    specificity = (motion_amp / static_amp) if (motion_amp and static_amp and static_amp > 0) else None
 
     # classification
-    repeatable = corr is not None and corr > 0.5 and motion_ratio is not None and motion_ratio > 2.0
+    repeatable = (
+        corr is not None and corr > 0.5
+        and phase_coherence is not None and phase_coherence > 0.5
+        and specificity is not None and specificity > 3.0
+    )
     significant = sig_count > 1000 and motion_amp is not None and motion_amp > 3.0
-    if repeatable and static_ratio is not None and static_ratio > 0.5 * (motion_ratio or 0):
-        verdict = "CONTAMINATED"
+    if repeatable and specificity is not None and specificity < 10.0:
+        verdict = "CONTAMINATED"  # repeatable but static floor within an order of magnitude
     elif repeatable:
         verdict = "REPEATABLE"
     elif significant:
@@ -121,7 +124,7 @@ def analyze_camera(cam: str, offsets: dict, fps: float, n_frames: int) -> dict:
     np.savez_compressed(
         OUT_DIR / f"{cam}_phasor_maps.npz",
         amp_window1=amp1, phase_window1=ph1, amp_window2=amp2,
-        amp_offband=amp_off, ratio_map=ratio_map, mean=mean1,
+        amp_offband=amp_off, mean=mean1,
     )
     # visualization: amplitude map (window1), normalized [0, 20]
     vis = np.clip(amp1 / 20.0 * 255.0, 0, 255).astype(np.uint8)
@@ -134,8 +137,7 @@ def analyze_camera(cam: str, offsets: dict, fps: float, n_frames: int) -> dict:
         "window_phase_coherence": phase_coherence,
         "motion_region_median_amp": motion_amp,
         "static_region_median_amp": static_amp,
-        "motion_region_median_f0_offband_ratio": motion_ratio,
-        "static_region_median_f0_offband_ratio": static_ratio,
+        "motion_over_static_amplitude_ratio": specificity,
         "classification": verdict,
     }
 

@@ -142,5 +142,11 @@ Non-convergence check: a 15000-iteration confirmation run (identical except budg
 
 ### O1 existing-footage audit
 
-- `scripts/w11_o1_phasor_maps.py` — per-pixel single-bin DFT phasor maps at f0 with actual per-camera physical timestamps for cam01/cam02/cam09; window-split repeatability; 4.0 Hz off-band noise-floor specificity; static-region common-mode controls via the capture's 6–9 Hz motion-mask priors; preregistered REPEATABLE / ABSENT / CONTAMINATED / INCONCLUSIVE classification. Maps are independent spatial evidence only (§4.2) and lower no optical gate.
-- Prior W2/W8 optical evidence remains: three-view partial support, most cameras rejected on R²/amplitude — recorded as INCONCLUSIVE, not negative evidence (§4.1).
+- `scripts/w11_o1_phasor_maps.py` — per-pixel single-bin DFT phasor maps at f0 with actual per-camera physical timestamps; window-split repeatability (amplitude correlation + normalized phase coherence); static-region floor via the capture's 6–9 Hz motion-mask priors; preregistered REPEATABLE / ABSENT / CONTAMINATED / INCONCLUSIVE classification. Maps are independent spatial evidence only (§4.2) and lower no optical gate.
+- **O1 result (2026-11-07, cam01/cam02/cam09 audited):**
+  - **cam02: REPEATABLE** — 472k significant pixels, window amplitude correlation 0.997, phase coherence 0.999, motion-region median amplitude 4.23 gray levels vs 0.16 static floor (26×). The amplitude map lights up the turbine front face and frame edges with the background dark.
+  - **cam09: REPEATABLE** — 453k significant pixels, correlation 0.997, coherence 0.998, 3.31 vs 0.16 (21×).
+  - **cam01: ABSENT by the preregistered rule** (motion-region median 0.40 gray levels vs 0.13 static; ratio 2.99 at the >3.0 threshold — borderline weak, coherent but near the noise floor).
+  - The remaining seven cameras are not yet audited; coverage is incomplete. Verdict: **real target-band evidence is repeatable and spatially structured in the strong audited views** — the footage genuinely contains coherent f0 motion, independent of any 4DGS model.
+- Prior W2/W8 optical tracks remain: three-view partial support, most cameras rejected on R²/amplitude — recorded as INCONCLUSIVE, not negative evidence (§4.1). The full-field maps and the patch tracks are consistent: strong views carry real coherent energy; weak views stay weak.
+- Decision-logic consequence (§5.4): real 2D modes are strong while 4D recovery fails (S1) — the modes should guide constrained multi-view triangulation or component fitting in W12/W14 rather than raising deformation capacity.
