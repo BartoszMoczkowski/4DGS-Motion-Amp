@@ -1,6 +1,6 @@
 # W11 (T59) — Staged synthetic recovery and independent real-data observability
 
-**Status:** proposed  
+**Status:** in progress — S1 first result FAILS recovery gates (decisive); O1 audit and a 15000-iteration budget confirmation running
 **Phase:** 15 (Evidence-Gated Recovery and Redesign)  
 **Depends on:** W8 (T56) and W10 (T58)  
 **Experiments:** S1–S8 (one-factor synthetic recovery) and O1 (existing-footage observation audit)  
@@ -113,3 +113,34 @@ If raw target-band modes are not repeatable across time windows and static contr
 - explicit model-versus-observation decision for W12 and any recapture planning.
 
 **Stop conditions:** an S0 failure invalidates the suite; changing several factors without paired controls invalidates attribution; low-quality reference tracks cannot support a physical pass; unstable real target-band evidence blocks claims that a higher-capacity model solved recovery.
+
+---
+
+## 7. Implementation status (2026-11-07)
+
+### Synthetic harness (S-stages)
+
+- `scripts/w11_synth_scene.py` — deterministic scene generator per the §2 contract: the REAL ten-camera poses and per-camera physical timestamps; a textured axis-aligned room fitted to the camera/housing bounding box with an empirical visibility loop (the moving housing must win the z-buffer ≥800 px in every camera); one rigid textured housing (0.7 × 0.44 m) at the deepest all-camera-visible point, translating sinusoidally at 5.690745 Hz, amplitude 0.36 mm → 0.37–0.55 px projected (contract 0.1–0.7 px); 24k initial points; exact GT motion/membership in `gt.json`. Renderer: exact texture→pixel homography from pipeline-projected corners + camera-frame plane depth (avoids the pipeline's non-pinhole `full_proj_transform`), bilinear sampling. Training runs through the production `train.py` unmodified (W4 component config, fixed offsets, motion-mask weighting off, motion components on).
+- `scripts/w11_eval_recovery.py` — component amplitude/phase/direction vs GT, responsibility ARI vs GT membership (recovered through densification by nearest initial point, ≤7.5 cm; unmatched floaters excluded), static leakage, moving-band dominance. Preregistered gates: amplitude ratio 0.8–1.25, phase ≤10°, ARI ≥0.8, background p99 <0.1 mm, component band dominant on moving points.
+
+### S1 first result (6000 iterations, preregistered budget): **FAILS — and the failure is decisive**
+
+| Gate | Result | Verdict |
+|---|---|---|
+| Amplitude ratio 0.8–1.25 | 2.93 (learned 1.055 mm vs GT 0.36 mm) | FAIL |
+| Phase ≤10° | 63.4° | FAIL |
+| Direction (axis cos) | −0.07 (near-orthogonal) | FAIL |
+| Responsibility ARI ≥0.8 | ≈0.0001 (q undifferentiated: 0.298 moving vs 0.308 static) | FAIL |
+| Static leakage <0.1 mm p99 | 1.49 mm via the component | FAIL |
+| Component band dominant on movers | moving component p50 0.65 mm vs residual 0.03 mm | PASS |
+
+Interpretation per §5(1): the failure is in **initialization, loss balance, regularization, or motion parameterization** — not the observation process. Even with perfect timing, clean textures, a single rigid mode, and no occlusion, the W4 shared component over-amplifies ~3×, gets phase and axis structurally wrong, assigns responsibilities at chance level, and smears ~0.9 mm into static background — while still concentrating the movers' energy in its band (HexPlane residual stays nearly silent on movers). This is the direct evidence motivating the W12 normalized shared SE(3)/Fourier redesign; S2–S8 cannot pass against this base machinery and should be re-run after it.
+
+Secondary finding: densification produced ~65% off-surface floaters even in this perfect synthetic scene (21.5k/61k matched to GT surfaces) — the degeneracy W9 documented on real captures is an upstream densification behavior, not data-specific.
+
+Non-convergence check: a 15000-iteration confirmation run (identical except budget) is in flight; phase/axis errors of this structure are not expected to close with budget alone, but the result is recorded either way before the verdict feeds W12.
+
+### O1 existing-footage audit
+
+- `scripts/w11_o1_phasor_maps.py` — per-pixel single-bin DFT phasor maps at f0 with actual per-camera physical timestamps for cam01/cam02/cam09; window-split repeatability; 4.0 Hz off-band noise-floor specificity; static-region common-mode controls via the capture's 6–9 Hz motion-mask priors; preregistered REPEATABLE / ABSENT / CONTAMINATED / INCONCLUSIVE classification. Maps are independent spatial evidence only (§4.2) and lower no optical gate.
+- Prior W2/W8 optical evidence remains: three-view partial support, most cameras rejected on R²/amplitude — recorded as INCONCLUSIVE, not negative evidence (§4.1).
