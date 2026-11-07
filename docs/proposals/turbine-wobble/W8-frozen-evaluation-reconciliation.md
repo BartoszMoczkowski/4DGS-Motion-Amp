@@ -1,6 +1,6 @@
 # W8 (T56) — Frozen physical-time evaluation and run reconciliation
 
-**Status:** proposed — immediate first work package; artifact-only, no retraining  
+**Status:** implemented — D0 artifact reconciliation complete; W9 quantitative conclusions blocked  
 **Phase:** 15 (Evidence-Gated Recovery and Redesign)  
 **Depends on:** W2 (T50) and W6 (T54) implementations; existing run artifacts  
 **Experiment:** D0 (frozen multi-run evaluation; no new training)  

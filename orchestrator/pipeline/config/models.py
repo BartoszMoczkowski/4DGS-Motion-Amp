@@ -162,6 +162,13 @@ class OptimizationParams(StrictModel):
     motion_components_num_harmonics: int = 1
     motion_components_degree: int = 4
     motion_components_ema_interval: int = 0
+    motion_components_max_amplitude_m: Optional[float] = 0.035
+    motion_components_grad_clip: float = 0.1
+    motion_components_lambda_amp_prior: float = 0.05
+    motion_components_ref_amplitude_m: float = 0.025
+    motion_components_gate_max_shared_amp_m: float = 0.045
+    motion_components_gate_max_comp_disp_m: float = 0.045
+    motion_components_gate_max_combined_disp_m: float = 0.200
     # W5 (T53): Reversible outer-loop component split and merge
     use_split_merge: bool = False
     split_merge_start_iter: int = 1500

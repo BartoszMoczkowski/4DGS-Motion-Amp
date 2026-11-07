@@ -8,27 +8,6 @@
 #
 # For inquiries contact  george.drettakis@inria.fr
 #
-"""Vendored, verbatim copy of the repo-root ``train.py`` (T09 copy-in, per
-``planning/INSTRUCTIONS.md``'s "copy the logic in, don't call the original script" rule; see
-``pipeline.vendored.cuda``'s package docstring). Body is byte-for-byte the reference script's,
-including its own argparse ``if __name__ == "__main__":`` entry point — this file is executed as
-a separate process inside the ``cuda`` container (``pipeline/stages/train.py`` builds the CLI
-invocation), never imported by the orchestrator's own host process.
-
-**Fixed on T11's real-hardware run (2026-07-18):** the original script did
-``args.save_iterations.append(args.iterations)`` *before* applying ``--configs``'s
-``merge_hparams`` override -- harmless for the reference script's own CLI-only workflow (where
-``--iterations`` is passed directly on the command line and already final at parse time), but
-wrong for this project's config-bridge-driven one, where ``OptimizationParams.iterations`` is
-routinely overridden *after* parsing via the bridge file (e.g. a fast smoke-test run setting
-``iterations: 100`` in config while argparse's own default is ``30_000`` --
-``arguments/__init__.py``). The append picked up the stale pre-merge default, so the actual final
-iteration was never in ``save_iterations`` and no checkpoint/``point_cloud`` ever got written --
-``amp.default``/``render.default`` then failed downstream with ``FileNotFoundError`` on the
-missing ``point_cloud`` directory, with no error at all from ``train.default`` itself (exit code
-0). Moved the append to *after* the ``--configs`` merge so it always uses the true final
-``iterations`` value.
-"""
 import copy
 import json
 import os
@@ -419,6 +398,7 @@ def scene_reconstruction(
                     normalize_mean=normalize_mean,
                 )
 
+
                 masks.append(cam_mask.unsqueeze(0))
             else:
                 masks.append(None)
@@ -487,6 +467,12 @@ def scene_reconstruction(
                 h_res = m_hex - gaussians.get_xyz
                 loss_res = motion_components.compute_residual_loss(h_res, gaussians, iteration)
                 loss = loss + loss_res
+
+                lambda_amp = getattr(opt, "motion_components_lambda_amp_prior", 0.05)
+                if lambda_amp > 0.0:
+                    ref_amp = getattr(opt, "motion_components_ref_amplitude_m", 0.025)
+                    loss_amp = motion_components.compute_amplitude_prior_loss(ref_amplitude_m=ref_amp, lambda_amp=lambda_amp)
+                    loss = loss + loss_amp
 
                 # Periodic EMA responsibility update
                 ema_interval = getattr(opt, "motion_components_ema_interval", 250)
@@ -575,11 +561,32 @@ def scene_reconstruction(
                     q1_mean = float(q_resp[:, 0].mean().item())
                     q1_max = float(q_resp[:, 0].max().item())
                     c0 = motion_components.components[0]
-                    c_amp = 0.0
-                    if hasattr(c0, "a_trans"):
-                        c_amp = float(torch.norm(torch.stack([c0.a_trans[0], c0.b_trans[0]])).item()) * 1000.0
+                    c_amp = float(c0.get_amplitude_m() * 1000.0) if hasattr(c0, "get_amplitude_m") else (float(torch.norm(torch.stack([c0.a_trans[0], c0.b_trans[0]])).item()) * 1000.0 if hasattr(c0, "a_trans") else 0.0)
                     loss_res_val = loss_res.item() if ('loss_res' in locals() and loss_res is not None) else 0.0
                     print(f"[W4 TELEMETRY iter {iteration}] alpha={alpha_val:.3f}, q1_mean={q1_mean:.4f}, q1_max={q1_max:.4f}, comp0_amp={c_amp:.2f} mm, loss_res={loss_res_val:.6f}")
+
+                    # Runaway gates check (shared trajectory amplitude, component disp)
+                    gate_max_shared = getattr(opt, "motion_components_gate_max_shared_amp_m", 0.045)
+                    gate_max_comp = getattr(opt, "motion_components_gate_max_comp_disp_m", 0.045)
+
+                    if (c_amp / 1000.0) > gate_max_shared:
+                        raise RuntimeError(
+                            f"[RUNAWAY GATE BREACH] Shared trajectory amplitude {c_amp:.2f} mm exceeded safety threshold {gate_max_shared*1000:.2f} mm at iteration {iteration}!"
+                        )
+
+                    if alpha_val > 0.0 and iteration >= motion_components.ramp_start_iter + 200:
+                        sub_n = min(gaussians.get_xyz.shape[0], 2000)
+                        sub_xyz = gaussians.get_xyz[:sub_n]
+                        sub_q = q_resp[:sub_n, 0:1]
+                        t_test = torch.tensor([[0.0], [0.25], [0.5], [0.75]], device=gaussians.get_xyz.device)
+                        gk, _ = c0.compute_candidate_displacement(sub_xyz, t_test)
+                        comp_disp_mag = torch.norm(alpha_val * sub_q.unsqueeze(1) * gk, dim=-1)
+                        max_comp_d = float(comp_disp_mag.max().item())
+                        if max_comp_d > gate_max_comp:
+                            raise RuntimeError(
+                                f"[RUNAWAY GATE BREACH] Per-point component displacement {max_comp_d*1000:.2f} mm exceeded safety threshold {gate_max_comp*1000:.2f} mm at iteration {iteration}!"
+                            )
+                        print(f"[W4 GATES iter {iteration}] comp_amp={c_amp:.2f} mm <= {gate_max_shared*1000:.1f} mm, max_comp_disp={max_comp_d*1000:.2f} mm <= {gate_max_comp*1000:.1f} mm -> HEALTHY")
 
         if torch.isnan(loss).any():
             print("loss is nan,end training, reexecv program now.")
@@ -805,6 +812,9 @@ def scene_reconstruction(
 
             if motion_components_optimizer is not None:
                 if iteration < opt.iterations:
+                    grad_clip = getattr(opt, "motion_components_grad_clip", 0.1)
+                    if grad_clip > 0:
+                        torch.nn.utils.clip_grad_norm_(motion_components.parameters(), max_norm=grad_clip)
                     motion_components_optimizer.step()
                 motion_components_optimizer.zero_grad(set_to_none=True)
 
@@ -997,6 +1007,7 @@ def training(
                         fps=fps,
                         image_length=img_len,
                         num_harmonics=getattr(opt, "motion_components_num_harmonics", 1),
+                        max_amplitude_m=getattr(opt, "motion_components_max_amplitude_m", 0.035),
                     )
                 )
             elif comp_type == "chebyshev":
@@ -1021,7 +1032,7 @@ def training(
             gaussians._motion_component_logits = torch.nn.Parameter(init_logits.requires_grad_(True))
 
         params = [
-            {"params": list(motion_components.parameters()), "lr": getattr(opt, "motion_components_lr", 0.001), "name": "mc_trajectories"},
+            {"params": list(motion_components.parameters()), "lr": getattr(opt, "motion_components_lr", 0.0001), "name": "mc_trajectories"},
         ]
         motion_components_optimizer = torch.optim.Adam(params)
         gaussians.motion_components = motion_components
@@ -1385,9 +1396,6 @@ if __name__ == "__main__":
 
         config = mmengine.Config.fromfile(args.configs)
         args = merge_hparams(args, config)
-    # Appended *after* any --configs merge (T11 fix, 2026-07-18 -- see module docstring): must use
-    # the true final `iterations`, not the pre-merge argparse default, or the actual last training
-    # iteration is never in `save_iterations` and no checkpoint ever gets written.
     args.save_iterations.append(args.iterations)
     print("Optimizing " + args.model_path)
 

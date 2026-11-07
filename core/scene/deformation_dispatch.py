@@ -30,6 +30,7 @@ def dispatch_deformation(
     pipe: Optional[Any] = None,
     iteration: Optional[int] = None,
     return_residual: bool = False,
+    motion_branch: str = "combined",
 ) -> Union[
     Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
     Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
@@ -50,11 +51,23 @@ def dispatch_deformation(
         pipe: Pipeline parameters.
         iteration: Current training iteration (used for alpha ramp). None for inference (alpha=1).
         return_residual: Whether to also return the HexPlane residual h_i(t) = means3D_hex - means3D.
+        motion_branch: "combined" (default, exact legacy behavior), "canonical",
+            "hexplane_only", or "component_only". Branch ablations are fine-stage only.
 
     Returns:
         (means3D_final, scales_final, rotations_final, opacity_final, shs_final)
         or with h_residual if return_residual=True.
     """
+    if motion_branch not in {"combined", "canonical", "hexplane_only", "component_only"}:
+        raise ValueError(f"Unknown motion branch: {motion_branch!r}")
+    if motion_branch in {"hexplane_only", "component_only"} and "fine" not in stage:
+        raise ValueError(f"Branch {motion_branch!r} requires the fine stage")
+    if motion_branch == "canonical":
+        result = (means3D, scales, rotations, opacity, shs)
+        if return_residual:
+            return (*result, torch.zeros_like(means3D))
+        return result
+
     if time.dim() == 2 and time.shape[0] != means3D.shape[0]:
         time = time.expand(means3D.shape[0], time.shape[1])
 
@@ -102,19 +115,28 @@ def dispatch_deformation(
             opacity_final = opacity
             shs_final = shs
     elif "fine" in stage:
-        means3D_hex, scales_hex, rotations_hex, opacity_hex, shs_hex = pc._deformation(
-            means3D, scales, rotations, opacity, shs, time
-        )
-        h_residual = means3D_hex - means3D
-        means3D_final = means3D_hex
-        scales_final = scales_hex
-        rotations_final = rotations_hex
-        opacity_final = opacity_hex
-        shs_final = shs_hex
+        if motion_branch == "component_only":
+            means3D_hex = means3D
+            rotations_hex = rotations
+            means3D_final = means3D
+            scales_final = scales
+            rotations_final = rotations
+            opacity_final = opacity
+            shs_final = shs
+        else:
+            means3D_hex, scales_hex, rotations_hex, opacity_hex, shs_hex = pc._deformation(
+                means3D, scales, rotations, opacity, shs, time
+            )
+            h_residual = means3D_hex - means3D
+            means3D_final = means3D_hex
+            scales_final = scales_hex
+            rotations_final = rotations_hex
+            opacity_final = opacity_hex
+            shs_final = shs_hex
 
         # 1. Active Motion Components (W4 / T52)
         active_mc = motion_components if motion_components is not None else getattr(pc, "motion_components", None)
-        if active_mc is not None and getattr(active_mc, "is_active", True):
+        if motion_branch != "hexplane_only" and active_mc is not None and getattr(active_mc, "is_active", True):
             means3D_final, rotations_final = active_mc.apply_deformation(
                 pc=pc,
                 means3D_canon=means3D,
@@ -124,7 +146,9 @@ def dispatch_deformation(
                 iteration=iteration,
             )
         # 2. Legacy Fourier Rigid Head fallback (Phase 12-13 R9)
-        elif fourier_head is not None or getattr(pc, "fourier_head", None) is not None:
+        elif motion_branch != "hexplane_only" and (
+            fourier_head is not None or getattr(pc, "fourier_head", None) is not None
+        ):
             active_fh = fourier_head if fourier_head is not None else getattr(pc, "fourier_head", None)
             try:
                 from gaussian_renderer import _resolve_roi_mask

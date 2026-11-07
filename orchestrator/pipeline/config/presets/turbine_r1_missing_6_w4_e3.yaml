@@ -21,8 +21,15 @@ optim:
   motion_components_ramp_start_iter: 1000
   motion_components_ramp_end_iter: 3000
   motion_components_lambda_res_max: 1.0
-  motion_components_lr: 0.001
-  motion_components_responsibilities_lr: 0.01
+  motion_components_lr: 0.0001
+  motion_components_responsibilities_lr: 0.005
+  motion_components_max_amplitude_m: 0.035
+  motion_components_grad_clip: 0.1
+  motion_components_lambda_amp_prior: 0.05
+  motion_components_ref_amplitude_m: 0.025
+  motion_components_gate_max_shared_amp_m: 0.045
+  motion_components_gate_max_comp_disp_m: 0.045
+  motion_components_gate_max_combined_disp_m: 0.200
   motion_components_ema_interval: 250
   use_split_merge: false
   lambda_trajectory: 0.0

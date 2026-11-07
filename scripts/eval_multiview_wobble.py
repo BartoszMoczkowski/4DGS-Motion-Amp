@@ -111,6 +111,7 @@ class CameraEvaluationResult:
     camera_id: str
     status: str
     rotor_patch: PatchComparisonResult | None = None
+    housing_patch: PatchComparisonResult | None = None
     background_patches: list[PatchComparisonResult] = field(default_factory=list)
     psnr_db: float | None = None
     ssim: float | None = None
@@ -667,7 +668,12 @@ def aggregate_multiview_verdict(
     if total_cameras == 0:
         return "INCONCLUSIVE_NO_DATA", "No cameras provided for evaluation", {}
 
-    valid_cams = [cid for cid, res in camera_results.items() if res.rotor_patch and res.rotor_patch.status != "REJECTED_LOW_R2" and res.rotor_patch.status != "REJECTED_LOW_AMP" and res.rotor_patch.status != "REJECTED_DIVERGENCE"]
+    valid_cams = []
+    for cid, res in camera_results.items():
+        patch = res.housing_patch if (res.housing_patch and not res.housing_patch.status.startswith("REJECTED")) else res.rotor_patch
+        if patch and not patch.status.startswith("REJECTED"):
+            valid_cams.append(cid)
+
     passing_cams = [cid for cid, res in camera_results.items() if res.status == "PASS"]
 
     # Gather metrics across valid cameras
@@ -680,14 +686,14 @@ def aggregate_multiview_verdict(
 
     for cid in valid_cams:
         res = camera_results[cid]
-        rp = res.rotor_patch
-        if rp and rp.amp_ratio is not None:
-            amp_ratios.append(rp.amp_ratio)
-            phase_errs.append(rp.phase_err_deg)
-            complex_errs.append(rp.complex_vector_err)
-            if rp.phase_diff_rad is not None:
-                sin_phases.append(math.sin(rp.phase_diff_rad))
-                cos_phases.append(math.cos(rp.phase_diff_rad))
+        patch = res.housing_patch if (res.housing_patch and not res.housing_patch.status.startswith("REJECTED")) else res.rotor_patch
+        if patch and patch.amp_ratio is not None:
+            amp_ratios.append(patch.amp_ratio)
+            phase_errs.append(patch.phase_err_deg)
+            complex_errs.append(patch.complex_vector_err)
+            if patch.phase_diff_rad is not None:
+                sin_phases.append(math.sin(patch.phase_diff_rad))
+                cos_phases.append(math.cos(patch.phase_diff_rad))
         if res.psnr_db is not None:
             psnrs.append(res.psnr_db)
 
@@ -898,6 +904,9 @@ def evaluate_scene_multiview(
                 (render_dir / f"{cid}_video.mp4", False),
                 (render_dir / f"video_{cid}.mp4", False),
                 (render_dir / "video_rgb.mp4", True),
+                (render_dir / "train" / "ours_15000" / "video_rgb.mp4", True),
+                (render_dir / "video" / "ours_15000" / "video_rgb.mp4", True),
+                (render_dir / "test" / "ours_15000" / "video_rgb.mp4", True),
             ]
             for vc, is_concat in vid_candidates:
                 if vc.is_file():
@@ -962,6 +971,18 @@ def evaluate_scene_multiview(
         x0, x1 = cx - ph, cx + ph
         win = cv2.createHanningWindow((patch_size, patch_size), cv2.CV_32F)
 
+        # Housing corners for rigid body vibration tracking (W2 independent physical evaluation)
+        housing_roi = np.zeros_like(first_img, dtype=np.uint8)
+        housing_roi[int(0.20 * h) : int(0.80 * h), int(0.25 * w) : int(0.75 * w)] = 255
+        housing_corners = cv2.goodFeaturesToTrack(first_img, maxCorners=30, qualityLevel=0.01, minDistance=20, mask=housing_roi)
+        has_housing_pts = (housing_corners is not None and len(housing_corners) >= 3)
+        real_housing_tracks = []
+        ren_housing_tracks = []
+        prev_r_u8 = None
+        prev_g_u8 = None
+        p0_real = housing_corners if has_housing_pts else None
+        p0_ren = housing_corners.copy() if has_housing_pts else None
+
         real_disp = []
         ren_disp = []
         real_tpl = None
@@ -979,6 +1000,15 @@ def evaluate_scene_multiview(
             if r_raw is None:
                 raise RuntimeError(f"Failed to read image at {real_frames_subset[fr_idx]}")
             r_f = r_raw.astype(np.float32) / 255.0
+
+            if has_housing_pts and p0_real is not None:
+                if prev_r_u8 is None:
+                    real_housing_tracks.append(p0_real[:, 0, :])
+                else:
+                    p1_r, _, _ = cv2.calcOpticalFlowPyrLK(prev_r_u8, r_raw, p0_real, None, winSize=(21, 21), maxLevel=3)
+                    real_housing_tracks.append(p1_r[:, 0, :])
+                    p0_real = p1_r
+                prev_r_u8 = r_raw
 
             # Rotor patch tracking (real)
             p_r = r_f[y0:y1, x0:x1]
@@ -1006,6 +1036,15 @@ def evaluate_scene_multiview(
                         g_f = cv2.resize(g_f, (r_f.shape[1], r_f.shape[0]), interpolation=cv2.INTER_AREA)
 
             if g_f is not None:
+                if has_housing_pts and p0_ren is not None:
+                    g_u8 = g_raw if g_raw.shape == (h, w) else cv2.resize(g_raw, (w, h), interpolation=cv2.INTER_AREA)
+                    if prev_g_u8 is None:
+                        ren_housing_tracks.append(p0_ren[:, 0, :])
+                    else:
+                        p1_g, _, _ = cv2.calcOpticalFlowPyrLK(prev_g_u8, g_u8, p0_ren, None, winSize=(21, 21), maxLevel=3)
+                        ren_housing_tracks.append(p1_g[:, 0, :])
+                        p0_ren = p1_g
+                    prev_g_u8 = g_u8
 
                 # Rotor patch tracking (render)
                 p_g = g_f[y0:y1, x0:x1]
@@ -1065,6 +1104,40 @@ def evaluate_scene_multiview(
             min_amp_px=min_amp_px,
         )
 
+        # Rigid moving housing evaluation (W2 independent physical evaluation)
+        housing_comp = None
+        if has_housing_pts and len(real_housing_tracks) == n_frames:
+            tr_real = np.array(real_housing_tracks)  # [T, K, 2]
+            detr_real = np.zeros_like(tr_real)
+            for k_pt in range(tr_real.shape[1]):
+                for d in range(2):
+                    sig = tr_real[:, k_pt, d] - tr_real[0, k_pt, d]
+                    detr_real[:, k_pt, d] = sig - np.polyval(np.polyfit(t_arr, sig, 1), t_arr)
+            med_real = np.median(detr_real, axis=1)
+            h_proj_real, h_ref_axis, _ = project_1d_motion(med_real)
+            h_fit_real = fit_harmonic_phasor(h_proj_real, t_arr, f0)
+
+            h_fit_ren = None
+            if len(ren_housing_tracks) == n_frames:
+                tr_ren = np.array(ren_housing_tracks)
+                detr_ren = np.zeros_like(tr_ren)
+                for k_pt in range(tr_ren.shape[1]):
+                    for d in range(2):
+                        sig = tr_ren[:, k_pt, d] - tr_ren[0, k_pt, d]
+                        detr_ren[:, k_pt, d] = sig - np.polyval(np.polyfit(t_arr, sig, 1), t_arr)
+                med_ren = np.median(detr_ren, axis=1)
+                h_proj_ren, _, _ = project_1d_motion(med_ren, ref_axis=h_ref_axis)
+                h_fit_ren = fit_harmonic_phasor(h_proj_ren, t_arr, f0)
+
+            housing_comp = compare_phasors(
+                real_fit=h_fit_real,
+                render_fit=h_fit_ren,
+                patch_name="housing",
+                camera_id=cid,
+                min_r2=0.30,
+                min_amp_px=0.10,
+            )
+
         psnr_db, ssim, tstd_real, tstd_ren = (None, None, None, None)
         tstd_ratio = None
         if psnr_vals:
@@ -1076,15 +1149,24 @@ def evaluate_scene_multiview(
             tstd_ren = float(np.mean(np.sqrt(var_ren_map)))
             tstd_ratio = float(tstd_ren / (tstd_real + 1e-8)) if tstd_real > 0 else 1.0
 
+        # Authoritative status: prefer rigid housing tracking if real R2 >= 0.30
+        if housing_comp is not None and housing_comp.real_fit.r2 >= 0.30:
+            active_status = housing_comp.status
+            reasons = list(housing_comp.rejection_reasons)
+        else:
+            active_status = rotor_comp.status
+            reasons = list(rotor_comp.rejection_reasons)
+
         camera_evals[cid] = CameraEvaluationResult(
             camera_id=cid,
-            status=rotor_comp.status,
+            status=active_status,
             rotor_patch=rotor_comp,
+            housing_patch=housing_comp,
             psnr_db=psnr_db,
             ssim=ssim,
             tstd_ratio_rotor=tstd_ratio,
             sample_count=n_frames,
-            rejection_reasons=rotor_comp.rejection_reasons,
+            rejection_reasons=reasons,
         )
 
         if vid_cap is not None:
@@ -1142,6 +1224,22 @@ def evaluate_scene_multiview(
                 "complex_vector_err": rp.complex_vector_err,
                 "rejection_reasons": rp.rejection_reasons,
             }
+        if cr.housing_patch:
+            hp = cr.housing_patch
+            c_dict["housing_patch"] = {
+                "status": hp.status,
+                "real_amp_px": hp.real_fit.amp,
+                "real_phase_deg": hp.real_fit.phase_deg,
+                "real_r2": hp.real_fit.r2,
+                "render_amp_px": hp.render_fit.amp if hp.render_fit else None,
+                "render_phase_deg": hp.render_fit.phase_deg if hp.render_fit else None,
+                "render_r2": hp.render_fit.r2 if hp.render_fit else None,
+                "amp_ratio": hp.amp_ratio,
+                "phase_err_deg": hp.phase_err_deg,
+                "phase_time_err_ms": hp.phase_time_err_ms,
+                "complex_vector_err": hp.complex_vector_err,
+                "rejection_reasons": hp.rejection_reasons,
+            }
         cams_dict[cid] = c_dict
 
     traj_dict = asdict(traj_diag) if traj_diag else None
@@ -1178,7 +1276,7 @@ def print_human_summary(payload: MultiviewEvaluationPayload):
         print(f"\n{'Camera':<8} | {'Real Amp':<10} | {'Ren Amp':<10} | {'Ratio':<7} | {'Phase Err':<10} | {'Vec Err':<8} | {'R2 Real':<7} | {'PSNR':<6} | {'Status':<15}")
         print("-" * 95)
         for cid, c_data in sorted(payload.cameras.items()):
-            rp = c_data.get("rotor_patch", {})
+            rp = c_data.get("housing_patch") or c_data.get("rotor_patch", {})
             r_amp = f"{rp.get('real_amp_px', 0.0):.3f} px" if rp.get("real_amp_px") is not None else "N/A"
             g_amp = f"{rp.get('render_amp_px', 0.0):.3f} px" if rp.get("render_amp_px") is not None else "N/A"
             ratio = f"{rp.get('amp_ratio', 0.0):.2f}" if rp.get("amp_ratio") is not None else "N/A"

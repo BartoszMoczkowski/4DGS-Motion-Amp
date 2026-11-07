@@ -25,7 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 
-def assemble_comparison(run_id: str, camera: str = "cam01", fps: int = 25):
+def assemble_comparison(run_id: str, camera: str = "cam01", fps: float = 20.004):
     run_dir = REPO_ROOT / "runs" / run_id
     if not run_dir.is_dir():
         raise FileNotFoundError(f"Run directory not found: {run_dir}")
@@ -142,7 +142,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Generate 3-way comparison video")
     parser.add_argument("run_id", type=str, default="lego_turbine_2_missing_r9-415299ad", nargs="?")
     parser.add_argument("--camera", type=str, default="cam01")
-    parser.add_argument("--fps", type=int, default=25)
+    parser.add_argument("--fps", type=float, default=20.004025)
     args = parser.parse_args()
 
     assemble_comparison(args.run_id, args.camera, args.fps)

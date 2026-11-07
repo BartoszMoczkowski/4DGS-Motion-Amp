@@ -1,6 +1,6 @@
 # W9 (T57) — Artifact-only noisy-Gaussian forensics and the E4 gate
 
-**Status:** proposed — highest-priority diagnostic after W8; E4 remains **NO-GO** on current evidence  
+**Status:** in progress — E3-rerun branch trajectory export and W8 ingestion implemented; E4 remains **NO-GO** on current evidence
 **Phase:** 15 (Evidence-Gated Recovery and Redesign)  
 **Depends on:** W8 (T56); W4–W6 artifacts and dispatch implementation  
 **Experiment:** D1 (existing-artifact decomposition); optional focused single-factor rerun only after diagnosis  
@@ -101,3 +101,43 @@ W5 synthetic split/merge pilots do not waive these real-scene gates. W9 may conc
 - explicit E4 `GO` / `NO-GO` / `INCONCLUSIVE` recommendation.
 
 **Stop conditions:** any dispatch mismatch blocks physical interpretation; any unexplained population change blocks matched statistics; any amplitude/support runaway, unexamined residual outlier, or diagnostic filtering presented as a production fix blocks E4.
+
+---
+
+## 8. Branch-export implementation status (2026-11-06)
+
+Implemented `scripts/export_w9_branch_trajectories.py` as a separate diagnostic exporter. It uses the shared fine-stage dispatch in `core/scene/deformation_dispatch.py` and `core/utils/render_utils.py`; the default `combined` path retains its legacy behavior. The exporter does not train, render, amplify motion, or modify baseline trajectory artifacts.
+
+The E3-rerun artifact is `runs/w9_branch_exports/turbine_r1_missing_6_w4_e3-9b471697/branch_trajectories.npz`:
+
+- full checkpoint population: 74,214 Gaussians, matching the 74,214-row legacy trajectory population;
+- 261 samples at capture frame spacing, with normalized and physical time arrays; capture duration is 13.04737401008606 s and first-to-last span is 12.997384071350098 s;
+- combined (`traj`), HexPlane-only, and component-only position arrays, plus canonical positions, activated opacity/scale, and component/null responsibilities;
+- deterministic checkpoint-scoped IDs derived from the PLY checkpoint hash, vertex index, and exact vertex bytes. These are not persistent training IDs or cross-run matches;
+- empty parent IDs, `creation_iteration=-1`, and `existed_before_component_init=-1` preserve unrecoverable historical provenance as unknown;
+- independently sampled branches satisfy `combined = HexPlane + (component_only - canonical)` with maximum absolute float32 round-off 3.814697265625e-06 m, below the declared 1e-05 m tolerance;
+- the baseline `trajectories.npz` SHA-256 was unchanged by export.
+
+W8 evaluator 1.1.0 ingests these arrays only when present, verifies their capture clock and decomposition, evaluates every actual full-population branch, and populates suspect scale/responsibility fields. Cross-run matched comparisons remain inconclusive without an explicit match table. New 261-sample artifacts are not substituted into the legacy 160-sample metric reproduction.
+
+### E3-rerun full-population trajectory results
+
+All values below use the frozen W8 physical-time definitions. Harmonic values are p50 / p90 / p99 / maximum in mm; excursion is the maximum over Gaussians of the mean-anchored total excursion, not harmonic amplitude.
+
+| Branch | Target-band harmonic amplitude (mm) | Maximum total excursion (mm) |
+|---|---:|---:|
+| Canonical | 0 / 0 / 0 / 0 | 0 |
+| HexPlane-only | 0.385709 / 1.349212 / 3.666645 / 15.137220 | 79.050477 |
+| Component-only | 1.269238 / 5.873609 / 30.235190 / 191.751933 | 192.052241 |
+| Combined | 1.449834 / 6.067378 / 30.396994 / 191.545358 | 195.926020 |
+
+The largest harmonic outliers are therefore observed predominantly in the component-enabled contribution, while the HexPlane-only maximum is smaller but not zero. This is a diagnostic observation, not yet a root-cause finding: per-camera visibility, projected support, direct-evidence membership, and canonical/branch renders remain necessary. The exporter and CPU dispatch-parity tests do not by themselves establish rendered RGB parity.
+
+### Remaining W9 gates
+
+- Render canonical/HexPlane/component/combined and diagnostic-filtered comparisons at identical cameras and physical timestamps.
+- Export per-camera visibility and projected footprints and localize the suspect Gaussians in those renders.
+- Recover or explicitly bound optical patch/tracker provenance and direct-evidence membership.
+- Keep historical parent/creation provenance unknown unless independent evidence becomes available.
+- Do not construct cross-run matched statistics without an explicit ID match table; branch coverage currently exists only for E3-rerun.
+- E4 remains **NO-GO**. This export does not clear the noise-root-cause, all-camera, photometric, timing, or physical-evaluation gates.

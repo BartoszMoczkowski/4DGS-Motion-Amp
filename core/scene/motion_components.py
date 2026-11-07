@@ -167,6 +167,7 @@ class FourierComponentTrajectory(BaseComponentTrajectory):
         num_harmonics: int = 1,
         learn_frequency: bool = False,
         init_amplitude_m: float = 0.001,
+        max_amplitude_m: float = 0.035,
         init_dominant_axis: Optional[List[float]] = None,
         init_rotation_axis: Optional[List[float]] = None,
         init_pivot: Optional[Union[List[float], torch.Tensor]] = None,
@@ -178,6 +179,7 @@ class FourierComponentTrajectory(BaseComponentTrajectory):
         self.duration_s = float(duration_s) if duration_s is not None else (float(self.image_length) / self.fps if self.fps > 0 else 1.0)
         self.num_harmonics = int(num_harmonics)
         self.learn_frequency = bool(learn_frequency)
+        self.max_amplitude_m = float(max_amplitude_m) if (max_amplitude_m is not None and float(max_amplitude_m) > 0) else None
 
         # Nyquist guardrail check
         nyquist_limit = 0.5 * self.fps
@@ -244,13 +246,41 @@ class FourierComponentTrajectory(BaseComponentTrajectory):
             cos_h = torch.cos(omega_h)
             sin_h = torch.sin(omega_h)
 
-            t_mag = self.a_trans[h - 1] * cos_h + self.b_trans[h - 1] * sin_h
+            raw_a = self.a_trans[h - 1]
+            raw_b = self.b_trans[h - 1]
+            raw_h_amp = torch.sqrt(raw_a * raw_a + raw_b * raw_b + 1e-12)
+
+            if self.max_amplitude_m is not None and self.max_amplitude_m > 0:
+                # Bounded physical amplitude via smooth tanh gauge constraint
+                bounded_amp = self.max_amplitude_m * torch.tanh(raw_h_amp / self.max_amplitude_m)
+                scale = bounded_amp / raw_h_amp
+                eff_a = raw_a * scale
+                eff_b = raw_b * scale
+            else:
+                eff_a = raw_a
+                eff_b = raw_b
+
+            t_mag = eff_a * cos_h + eff_b * sin_h
             r_mag = self.a_rot[h - 1] * cos_h + self.b_rot[h - 1] * sin_h
 
             total_trans = total_trans + t_mag * u_norm
             total_rot = total_rot + r_mag * v_norm
 
         return total_trans, total_rot
+
+    def get_amplitude_m(self) -> float:
+        """Returns the effective maximum physical translation amplitude in meters."""
+        amps = []
+        for h in range(1, self.num_harmonics + 1):
+            raw_a = float(self.a_trans[h - 1].item())
+            raw_b = float(self.b_trans[h - 1].item())
+            raw_h_amp = math.sqrt(raw_a * raw_a + raw_b * raw_b)
+            if self.max_amplitude_m is not None and self.max_amplitude_m > 0:
+                bounded_amp = self.max_amplitude_m * math.tanh(raw_h_amp / self.max_amplitude_m)
+            else:
+                bounded_amp = raw_h_amp
+            amps.append(bounded_amp)
+        return float(sum(amps))
 
 
 class ChebyshevComponentTrajectory(BaseComponentTrajectory):
@@ -446,6 +476,32 @@ class MotionComponents(nn.Module):
         weight_mass = weight.sum().clamp(min=1e-6)
         return lambda_cur * (weighted_res.sum() / weight_mass)
 
+    def compute_amplitude_prior_loss(
+        self,
+        ref_amplitude_m: float = 0.025,
+        lambda_amp: float = 0.05,
+    ) -> torch.Tensor:
+        """Amplitude prior penalty discouraging unphysical growth beyond measured reference.
+        
+        L_amp = lambda_amp * sum_k [ max(0, A_k - A_ref) / A_ref ]^2
+        """
+        if not self.is_active or self.num_components == 0 or lambda_amp <= 0.0:
+            return torch.tensor(0.0)
+
+        device = next(self.parameters()).device
+        total_loss = torch.tensor(0.0, device=device)
+        for comp in self.components:
+            if isinstance(comp, FourierComponentTrajectory):
+                for h in range(1, comp.num_harmonics + 1):
+                    raw_a = comp.a_trans[h - 1]
+                    raw_b = comp.b_trans[h - 1]
+                    h_amp = torch.sqrt(raw_a * raw_a + raw_b * raw_b + 1e-12)
+                    if comp.max_amplitude_m is not None and comp.max_amplitude_m > 0:
+                        h_amp = comp.max_amplitude_m * torch.tanh(h_amp / comp.max_amplitude_m)
+                    excess = F.relu(h_amp - ref_amplitude_m)
+                    total_loss = total_loss + (excess / (ref_amplitude_m + 1e-6)) ** 2
+        return lambda_amp * total_loss
+
     def update_responsibilities_ema(
         self,
         pc: Any,
@@ -531,6 +587,8 @@ class MotionComponents(nn.Module):
                     "rotation_axis": comp.v_axis.squeeze().tolist(),
                     "a_trans": comp.a_trans.detach().cpu().tolist(),
                     "b_trans": comp.b_trans.detach().cpu().tolist(),
+                    "effective_amplitude_m": comp.get_amplitude_m(),
+                    "max_amplitude_m": comp.max_amplitude_m,
                 })
             elif isinstance(comp, ChebyshevComponentTrajectory):
                 comp_info.update({
