@@ -400,17 +400,22 @@ class MotionComponents(nn.Module):
         rotations_hex: torch.Tensor,
         time: torch.Tensor,
         iteration: Optional[int] = None,
+        gain: float = 1.0,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """Evaluate candidate displacements per component and blend into final pose.
-        
-        p_final = p_hex + alpha * sum_{k=1}^K q_k * g_k(t)
+
+        p_final = p_hex + gain * alpha * sum_{k=1}^K q_k * g_k(t)
         r_final = Delta q_comp(t) (x) r_hex
+
+        gain = 1.0 is the exact W4 legacy path. gain = 0.0 removes the component
+        contribution exactly; gain = gamma scales only the component displacement
+        (W10 gain invariance; W16 selective amplification primitive).
         """
         if not self.is_active or self.num_components == 0:
             return means3D_hex, rotations_hex
 
         alpha = self.get_alpha(iteration)
-        if alpha <= 0.0:
+        if alpha <= 0.0 or gain == 0.0:
             return means3D_hex, rotations_hex
 
         q, q0 = self.get_responsibilities(pc)  # [N, K], [N, 1]
@@ -438,10 +443,10 @@ class MotionComponents(nn.Module):
         blended_omega = (q_weight * Omega).sum(dim=1)  # [N, 3]
 
         # Position composition
-        means3D_final = means3D_hex + alpha * blended_disp
+        means3D_final = means3D_hex + float(gain) * alpha * blended_disp
 
         # Tangent rotation composition
-        omega_final = alpha * blended_omega
+        omega_final = float(gain) * alpha * blended_omega
         delta_q = axis_angle_to_quaternion(omega_final)  # [N, 4]
         rotations_final = batch_quaternion_multiply(delta_q, rotations_hex)
 

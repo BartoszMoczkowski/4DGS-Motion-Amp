@@ -1,6 +1,6 @@
 # W10 (T58) — Imposed-motion forward characterization and gain invariance
 
-**Status:** proposed — decisive implementation test before further optimization  
+**Status:** implemented — S0 forward gates PASS on the shared dispatch; paired 200/400/800-bin grid ablation launched (reduced, preregistered budget)  
 **Phase:** 15 (Evidence-Gated Recovery and Redesign)  
 **Depends on:** W8 (T56); dispatch-parity portion of W9 (T57)  
 **Experiment:** S0 (known imposed motion, initially no discovery/training)  
@@ -92,3 +92,24 @@ Do not select a grid solely by best PSNR.
 - clear pass/fail decision on whether optimization experiments may proceed.
 
 **Stop conditions:** a failed imposed-motion test blocks W11 recovery experiments and all architecture comparisons. Increasing model capacity, enabling E4, or tuning amplitude priors is prohibited as a workaround for an unresolved forward defect.
+
+---
+
+## 8. Implementation status (2026-11-07)
+
+### S0 forward characterization — delivered, all gates PASS
+
+- **Fixture suite:** `core/scene/imposed_motion.py` — deterministic imposed signals (component-only sinusoidal translation, residual-only translation, combined sum/cancellation/90°-quadrature, small-angle rigid rotation about a known pivot, static null controls) evaluated at nonuniform camera timestamps plus off-grid times, through the shared `dispatch_deformation` used by training, offline rendering, trajectory extraction, and amplification. CPU-only (no CUDA), reused by the sandbox tests and both report scripts.
+- **Gain primitive:** `dispatch_deformation(..., component_gain=1.0)` and `MotionComponents.apply_deformation(..., gain=1.0)` — default is bit-identical to the legacy path (tested); 0.0 removes the component exactly; γ scales only the component displacement (also the W16 selective-amplification primitive).
+- **Forward-response report:** `scripts/w10_forward_response.py` → `runs/w10_s0_forward_response/` (`forward_response.json`, `report.md`). All fixtures pass the preregistered gates: amplitude ratio within 0.95–1.05 (observed 0.9999–1.0000), |phase| < 2° (observed ≤ 0.001°), off-target fraction < 0.01 (observed ≤ 1.6e-09); cancellation fixture silent to 2.4e-07 m (float32 residue); static control exact; rotation amplitude ratio 1.000 ± 0.05.
+- **Exact-identity regression tests:** `orchestrator/tests/test_w10_imposed_motion.py` (10 tests) — gain 0/1/γ identities, branch composition `combined = hexplane + (component − canonical)` with no double application, default-path bit-equality, off-grid/nonuniform timestamp recovery.
+
+### §5 Temporal-grid characterization
+
+- **E3-rerun grid confirmed:** kplanes time resolution is **[64, 64, 64, 300]** (not 200).
+- **Analytic interpolation audit:** `scripts/w10_grid_audit.py` → `runs/w10_s0_forward_response/grid_audit.{json,md}`. Scalar linear interpolation of the 5.690745 Hz fundamental at camera timestamps: amplitude gain **0.62 (200 bins) / 0.81 (300 bins — the E3-rerun's grid) / 0.89 (400) / 0.97 (800)**, phase error ≤ 0.8°, off-target fraction 13% / 1.4% / 0.35% / 0.02%. Diagnostic model only, not a bound on the learned HexPlane basis — but strong preregistered motivation for the paired ablation.
+- **Paired training ablation (§5.2):** three runs on the real turbine scene, identical E3 configuration except `resolution[3]` ∈ {200, 400, 800}, **preregistered reduced budget of 6000 iterations** (ramp completes at 3000; identical across variants), the E3-rerun (300 bins, 15000 iterations) as the in-ladder reference. Runs live under `runs/w10_grid_ablation/`; per-variant component amplitude/responsibility, W8 branch metrics, static leakage, and held-out PSNR are compared after completion. Grid choice will not be made by PSNR alone.
+
+### Stop-condition status
+
+No forward defect found at the dispatch level; §6 repairs are not triggered by S0. If the paired ablation shows grid-driven amplitude bias consistent with the analytic prediction, the interpolation/grid question moves to W13/W15 (justified grid/basis selection) rather than a dispatch repair.

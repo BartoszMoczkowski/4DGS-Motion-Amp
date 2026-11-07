@@ -31,6 +31,7 @@ def dispatch_deformation(
     iteration: Optional[int] = None,
     return_residual: bool = False,
     motion_branch: str = "combined",
+    component_gain: float = 1.0,
 ) -> Union[
     Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
     Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
@@ -53,6 +54,10 @@ def dispatch_deformation(
         return_residual: Whether to also return the HexPlane residual h_i(t) = means3D_hex - means3D.
         motion_branch: "combined" (default, exact legacy behavior), "canonical",
             "hexplane_only", or "component_only". Branch ablations are fine-stage only.
+        component_gain: multiplies the component displacement alpha * sum_k q_k g_k(t).
+            1.0 (default) is the exact legacy path; 0.0 removes the component exactly;
+            gamma scales only the component contribution (W10 gain invariance, W16
+            selective amplification primitive).
 
     Returns:
         (means3D_final, scales_final, rotations_final, opacity_final, shs_final)
@@ -144,6 +149,7 @@ def dispatch_deformation(
                 rotations_hex=rotations_hex,
                 time=time,
                 iteration=iteration,
+                gain=component_gain,
             )
         # 2. Legacy Fourier Rigid Head fallback (Phase 12-13 R9)
         elif motion_branch != "hexplane_only" and (
