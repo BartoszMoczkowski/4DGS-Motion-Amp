@@ -1,0 +1,11 @@
+{
+  "run_id": "turbine_r1_missing_6_w4_e3-625cdb58",
+  "N": 70026,
+  "mover_count_q05": 857,
+  "mover_count_q01": 7307,
+  "component_amp_mm": 797.7787544594801,
+  "total_p99_mm": 77.39452362060547,
+  "comp_p99_mm": 44.84965067768791,
+  "hex_p99_mm": 59.202656842553594,
+  "component_power_share_scene": 0.42376151782198435
+}
