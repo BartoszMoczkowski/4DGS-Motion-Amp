@@ -1,6 +1,6 @@
 # W9 (T57) — Artifact-only noisy-Gaussian forensics and the E4 gate
 
-**Status:** in progress — E3-rerun branch trajectory export and W8 ingestion implemented; E4 remains **NO-GO** on current evidence
+**Status:** forensics complete — noise mechanism identified, residual outliers explained, renders/footprints delivered; E4 remains **NO-GO**
 **Phase:** 15 (Evidence-Gated Recovery and Redesign)  
 **Depends on:** W8 (T56); W4–W6 artifacts and dispatch implementation  
 **Experiment:** D1 (existing-artifact decomposition); optional focused single-factor rerun only after diagnosis  
@@ -141,3 +141,29 @@ The largest harmonic outliers are therefore observed predominantly in the compon
 - Keep historical parent/creation provenance unknown unless independent evidence becomes available.
 - Do not construct cross-run matched statistics without an explicit ID match table; branch coverage currently exists only for E3-rerun.
 - E4 remains **NO-GO**. This export does not clear the noise-root-cause, all-camera, photometric, timing, or physical-evaluation gates.
+
+---
+
+## 9. Forensics results and E4 gate decision (2026-11-07)
+
+Full report with evidence pointers: `runs/w9_branch_exports/turbine_r1_missing_6_w4_e3-9b471697/diagnosis_report.md`. New tooling: `scripts/render_w9_branch_comparisons.py` (branch + labeled diagnostic-filter renders for all 10 cameras at 20.004025 fps, hashed manifest), `scripts/export_w9_suspect_footprints.py`, `scripts/export_w9_canonical_visibility.py` (CPU-sandbox tested).
+
+### Render decomposition (delivers the §2/§8 render gates)
+
+For the E3-rerun at identical cameras and physical timestamps: canonical renders are needle chaos; HexPlane-only renders retain a recognizable turbine with residual streaks; component-only renders are near-total chaos; combined renders are recognizable with residual streaks. The two labeled combined-branch filters (`drop_opacity` < 0.1, `drop_excursion` > 33.37 mm) change still frames little — consistent with the population analysis below. Projection math was validated by overlaying in-view canonical points onto the real cam01 frame (they land on the turbine).
+
+### Suspect-Gaussian evidence (delivers the §3 table)
+
+The top-51 suspects by component-only harmonic amplitude / excursion (81–192 mm) are **all invisible in every camera**: canonical positions 8–68 m from the origin, opacity 0.75–1.0, component responsibility up to 0.47. Full-population canonical visibility: only **1,528 / 74,214** Gaussians project into any camera. In-view Gaussians are giant anisotropic needles (activated scale p50 = 27 cm, p99 = 7.0 m). The remaining 72,686 are off-scene (median opacity 0.998), including **88 monsters with scale > 5 m (max 103 m) behind the cameras**. Ablating the 88 monsters removes the giant screen-crossing streaks; rendering monsters alone reproduces them — a direct, confirmed render-level noise contributor.
+
+### Root-cause chain (ranked, per §4)
+
+1. **Scale/opacity densification degeneracy, pre-existing upstream**: the timing-only E1b baseline already has only 2,712 / 37,265 Gaussians in view (median in-view scale 11 cm) and 11,174 off-scene floaters > 10 cm at opacity ≈ 1.0. Across the W3/W4 ladder the in-view representation monotonically degrades (2,712 → 1,318 → 987 → 1,035 → 1,528 in view; median scale 11 → 27 cm), tracking the PSNR slide (20.35 → 19.65 dB). Confirmed by the cross-run checkpoint scan (`scratch/w9_degeneracy_out.jsonl`).
+2. **Component branch temporal smear**: coherent mm–cm displacements of the giant in-view needles (in-view component-only amplitude p99 = 6.24 mm, max = 15.08 mm) plus displaced behind-camera monsters turn the needles into sweeping streaks. Responsibility leaks onto invisible junk (no photometric effect, but inflates support statistics).
+3. **Residual outliers fully explained by population**: the 196.68 mm max / 33.37 mm p99 combined tail lives entirely in never-contributing off-scene Gaussians (component-only p99 = 30.5 mm, max = 191.8 mm there); the in-view population maxes at 15.1 mm.
+
+### E4 gate decision: **NO-GO**
+
+Against the §6 conditions: (1) mechanism identified but unfixed; (2) W8 reconciliation cleared; (3) no runaway, amplitude tanh-bounded and prior-controlled, junk support bounded; (4) residual outliers explained; (5) **not cleared** — 21.97° mean phase residual and cam08 ratio 0.18 unchanged; (6) photometric cost acknowledged (19.61 vs ≈ 20.45 dB); (7) timing change unresolved; (8) all-camera inspection cleared. Minimal correction candidates for a separate, explicitly authorized single-factor rerun: off-scene opacity decay / scale cap; densification scale-growth cap; in-frustum responsibility eligibility. Pruning-as-fix remains rejected per §5.
+
+Historical parent/creation provenance and direct-evidence membership remain unrecoverable from the historical checkpoints (explicitly preserved as unknown); cross-run matched statistics were not constructed (no ID match table).

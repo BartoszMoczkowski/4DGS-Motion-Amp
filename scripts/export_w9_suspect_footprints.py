@@ -148,7 +148,7 @@ def project_points(
 
     pts = np.asarray(points_m, dtype=np.float64).reshape(-1, 3)
     hom = np.concatenate([pts, np.ones((pts.shape[0], 1), dtype=np.float64)], axis=1)
-    hom_t = torch.from_numpy(hom).to(dtype=world_view_transform.dtype, device=world_view_transform.device)
+    hom_t = torch.from_numpy(hom).to(dtype=torch.float64, device=world_view_transform.device)
     wvt = world_view_transform.to(dtype=torch.float64)
     fpt = full_proj_transform.to(dtype=torch.float64)
     cam = hom_t @ wvt.t()
@@ -264,10 +264,21 @@ def main() -> None:
         null_resp = np.asarray(export["null_responsibility"], dtype=np.float64).reshape(-1) if "null_responsibility" in export else None
     n = ids.shape[0]
 
-    metrics = {
-        branch: population_metrics(traj, canonical, times, f0_hz=float(getattr(args, "f0", 5.690745121784875)))
-        for branch, traj in branches.items()
-    }
+    metrics: dict[str, dict[str, np.ndarray]] = {}
+    for branch, traj in branches.items():
+        if branch == "canonical":
+            zero = np.zeros(n, dtype=np.float64)
+            metrics[branch] = {
+                "harmonic_amplitude_m": zero.copy(),
+                "cos_coeff": np.zeros((n, 3), dtype=np.float64),
+                "sin_coeff": np.zeros((n, 3), dtype=np.float64),
+                "maximum_excursion_m": zero.copy(),
+                "canonical_max_displacement_m": zero.copy(),
+            }
+        else:
+            metrics[branch] = population_metrics(
+                traj, canonical, times, f0_hz=float(getattr(args, "f0", 5.690745121784875))
+            )
 
     extra = [int(v) for v in getattr(args, "ids", "").split(",") if v.strip()]
     suspects = select_suspects(
@@ -323,13 +334,14 @@ def main() -> None:
         )
         del view0
         s_count = suspects.size
+        focal_px = float(proj.pop("focal_px"))
         proj = {k: v.reshape(s_count, v_count) for k, v in proj.items()}
         depth = proj["depth_m"]
         scale_sus = scale[suspects] if scale is not None else np.ones((s_count, 3))
         footprint = approximate_footprint_radius_px(
             np.repeat(scale_sus[:, None, :], v_count, axis=1).reshape(-1, 3),
             depth.reshape(-1),
-            proj["focal_px"],
+            focal_px,
         ).reshape(s_count, v_count)
         tracks[f"{cam_name}_u_px"] = proj["u_px"].astype(np.float32)
         tracks[f"{cam_name}_v_px"] = proj["v_px"].astype(np.float32)
@@ -346,7 +358,7 @@ def main() -> None:
 
     # ---- suspect attribute records ----
     records = []
-    for row, index in enumerate(spects.tolist()):
+    for row, index in enumerate(suspects.tolist()):
         record: dict[str, Any] = {
             "gaussian_index": int(index),
             "gaussian_id": str(ids[index]),
@@ -483,7 +495,10 @@ def main() -> None:
         "physical_times_s": times,
     }
     for branch, traj in branches.items():
-        npz_payload[f"traj_{branch}_suspects_m"] = traj[suspects].astype(np.float32)
+        suspect_traj = traj[suspects]
+        if suspect_traj.ndim == 2:  # canonical positions (S,3) -> static (S,1,3)
+            suspect_traj = suspect_traj[:, None, :]
+        npz_payload[f"traj_{branch}_suspects_m"] = suspect_traj.astype(np.float32)
     npz_payload.update(tracks)
     with tempfile.NamedTemporaryFile(dir=out_base.parent, prefix=".w9-", suffix=".npz", delete=False) as handle:
         temp_npz = handle.name

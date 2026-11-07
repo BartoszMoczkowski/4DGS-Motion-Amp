@@ -68,6 +68,24 @@ def test_select_suspects_unions_top_sets_and_extra_ids():
         w9s.select_suspects(harmonic, excursion, extra_indices=[1000])
 
 
+def test_visibility_from_projections_summarizes_flags():
+    from scripts import export_w9_canonical_visibility as w9v
+
+    flags = np.array(
+        [
+            [True, False, True],
+            [False, False, True],
+        ]
+    )
+    summary = w9v.visibility_from_projections(flags)
+    assert summary["in_any_camera"].tolist() == [True, False, True]
+    assert summary["camera_count"].tolist() == [1, 0, 2]
+    assert summary["per_camera_visible_points"].tolist() == [2, 1]
+    assert summary["population"] == 3 and summary["n_cameras"] == 2
+    with pytest.raises(ValueError):
+        w9v.visibility_from_projections(flags.reshape(-1))
+
+
 def test_phase_deg_matches_phasor_convention():
     # Pure cosine: z = c1 -> phase 0; pure sine: z = -i*c2 -> phase -90
     assert w9s.phase_deg(1.0, 0.0) == pytest.approx(0.0)

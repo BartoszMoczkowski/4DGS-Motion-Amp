@@ -14,8 +14,8 @@
 
 | ID | Task ID | Title & Spec | Depends on | Experiment | Gate before proceeding | Status |
 |---|---|---|---|---|---|---|
-| **W8** | T56 | [Frozen physical-time evaluation and run reconciliation](W8-frozen-evaluation-reconciliation.md) | W2, W6 artifacts | **D0** | Versioned metrics reconcile time, excursion/harmonic, branch, population, and provenance definitions without unexplained baseline changes | **proposed — next** |
-| **W9** | T57 | [Artifact-only noisy-Gaussian forensics and E4 gate](W9-noisy-gaussian-forensics-e4-gate.md) | W8 | **D1** | Noise cause identified/bounded; dispatch parity established; residual outliers explained; explicit E4 decision | **proposed — E4 NO-GO now** |
+| **W8** | T56 | [Frozen physical-time evaluation and run reconciliation](W8-frozen-evaluation-reconciliation.md) | W2, W6 artifacts | **D0** | Versioned metrics reconcile time, excursion/harmonic, branch, population, and provenance definitions without unexplained baseline changes | **done** |
+| **W9** | T57 | [Artifact-only noisy-Gaussian forensics and E4 gate](W9-noisy-gaussian-forensics-e4-gate.md) | W8 | **D1** | Noise cause identified/bounded; dispatch parity established; residual outliers explained; explicit E4 decision | **done — E4 NO-GO; mechanism identified** |
 | **W10** | T58 | [Imposed-motion forward characterization and gain invariance](W10-imposed-motion-forward-characterization.md) | W8, W9 parity | **S0** | Known amplitude/phase/waveform and exact gain 0/1/$\gamma$ behavior pass through every dispatch consumer | **proposed** |
 | **W11** | T59 | [Staged synthetic recovery and independent real-data observability](W11-synthetic-recovery-observability-audit.md) | W8, W10 | **S1–S8**, **O1** | Perfect-case recovery passes; realistic failure factors isolated; independent real evidence classified with controls | **proposed** |
 | **W12** | T60 | [Normalized shared SE(3)/Fourier motion component](W12-normalized-shared-se3-fourier-motion.md) | W10, W11 | **H1** | One normalized component recovers synthetic motion with stable amplitude/support, covariance consistency, and no static compensation | **proposed** |

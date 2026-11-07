@@ -386,7 +386,9 @@ def main() -> None:
                     indices = indices[: int(max_frames)]
                 video_path = variant_dir / f"{cam_name}.mp4"
                 temporary = video_path.with_suffix(".tmp.mp4")
-                writer = imageio.get_writer(temporary, fps=timing.fps)
+                # macro_block_size=1 keeps frames pixel-faithful (3200x1800 is not
+                # macro-block divisible; the default would pad to 1808 rows).
+                writer = imageio.get_writer(temporary, fps=timing.fps, macro_block_size=1)
                 try:
                     for ds_index in indices:
                         view = train_cameras[ds_index]

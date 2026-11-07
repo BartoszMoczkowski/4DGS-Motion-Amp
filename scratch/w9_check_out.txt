@@ -1,0 +1,13 @@
+start
+sparse loaded: 707
+scene loaded
+[check] cam01 center=[-0.0, 0.0, 0.0] focal_px=1846 FoVx_deg=81.8 sparse_in_frame=0/707 checkpoint_in_frame=160/74214
+[check] cam02 center=[-0.0, 0.0, 0.0] focal_px=1846 FoVx_deg=81.8 sparse_in_frame=0/707 checkpoint_in_frame=832/74214
+[check] cam03 center=[0.0, 0.0, 0.0] focal_px=1846 FoVx_deg=81.8 sparse_in_frame=0/707 checkpoint_in_frame=193/74214
+[check] cam04 center=[0.0, 0.0, 0.0] focal_px=1846 FoVx_deg=81.8 sparse_in_frame=0/707 checkpoint_in_frame=224/74214
+[check] cam05 center=[0.0, 0.0, 0.0] focal_px=1846 FoVx_deg=81.8 sparse_in_frame=0/707 checkpoint_in_frame=20/74214
+[check] cam06 center=[-0.0, 0.0, 0.0] focal_px=1846 FoVx_deg=81.8 sparse_in_frame=0/707 checkpoint_in_frame=219/74214
+[check] cam07 center=[0.0, 0.0, 0.0] focal_px=1846 FoVx_deg=81.8 sparse_in_frame=0/707 checkpoint_in_frame=137/74214
+[check] cam08 center=[0.0, 0.0, 0.0] focal_px=1846 FoVx_deg=81.8 sparse_in_frame=0/707 checkpoint_in_frame=35/74214
+[check] cam09 center=[-0.0, 0.0, 0.0] focal_px=1846 FoVx_deg=81.8 sparse_in_frame=0/707 checkpoint_in_frame=1156/74214
+[check] cam10 center=[0.0, 0.0, 0.0] focal_px=1846 FoVx_deg=81.8 sparse_in_frame=0/707 checkpoint_in_frame=368/74214
