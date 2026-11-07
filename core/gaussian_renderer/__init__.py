@@ -57,11 +57,16 @@ def render(
     fourier_head: Optional[Any] = None,
     motion_components: Optional[Any] = None,
     iteration: Optional[int] = None,
+    motion_branch: str = "combined",
 ):
     """
     Render the scene. 
-    
+
     Background tensor (bg_color) must be on GPU!
+
+    motion_branch: deformation ablation for diagnostics (W9). "combined" (default)
+    is the exact legacy path; "canonical", "hexplane_only", and "component_only"
+    are fine-stage branch ablations (see scene/deformation_dispatch.py).
     """
  
     # Create zero tensor. We will use it to make pytorch return gradients of the 2D (screen-space) means
@@ -140,6 +145,7 @@ def render(
         fourier_head=fourier_head,
         pipe=pipe,
         iteration=iteration,
+        motion_branch=motion_branch,
     )
 
     # time2 = get_time()
