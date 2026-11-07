@@ -58,6 +58,17 @@ def test_select_diagnostic_indices_variants():
         w9r.select_diagnostic_indices(opacity, excursion[:-1], filter_name="none")
 
 
+def test_group_indices_sorts_without_materializing_views():
+    names = ["cam02", "cam01", "cam01", "cam02"]
+    frames = [3, 2, 1, 1]
+    grouped = w9r.group_indices(names, frames)
+    assert list(grouped) == ["cam01", "cam02"]
+    assert grouped["cam01"] == [2, 1]
+    assert grouped["cam02"] == [3, 0]
+    with pytest.raises(ValueError):
+        w9r.group_indices(names, frames[:-1])
+
+
 def test_group_camera_views_sorts_by_frame_idx():
     views = [
         _View("cam02", 3),

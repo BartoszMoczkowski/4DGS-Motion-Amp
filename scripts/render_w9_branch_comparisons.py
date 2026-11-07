@@ -83,6 +83,26 @@ def select_diagnostic_indices(
     raise ValueError(f"Unknown diagnostic filter: {filter_name!r}")
 
 
+def group_indices(
+    camera_names: Sequence[str], frame_indices: Sequence[int]
+) -> "dict[str, list[int]]":
+    """Group dataset indices by camera name, sorted by frame index (lazy views).
+
+    Unlike group_camera_views this never materializes Camera objects, so the
+    2610-frame multipleview capture stays memory-bounded.
+    """
+
+    if len(camera_names) != len(frame_indices):
+        raise ValueError("camera_names and frame_indices must have equal length")
+    grouped: dict[str, list[tuple[int, int]]] = {}
+    for index, (cam_name, frame_idx) in enumerate(zip(camera_names, frame_indices)):
+        grouped.setdefault(str(cam_name), []).append((int(frame_idx), index))
+    return {
+        cam_name: [idx for _, idx in sorted(entries)]
+        for cam_name, entries in sorted(grouped.items())
+    }
+
+
 def group_camera_views(
     views: Sequence[Any],
 ) -> "dict[str, list[tuple[int, Any]]]":
@@ -289,8 +309,18 @@ def main() -> None:
     excursion_mm = compute_mean_anchored_excursion_mm(traj_component)
     activated_opacity = gaussians.get_opacity.detach().cpu().numpy().reshape(-1)
 
-    views = list(scene.getTrainCameras())
-    grouped = group_camera_views(views)
+    # Group dataset indices WITHOUT materializing Camera objects: each
+    # multipleview __getitem__ loads a full-resolution image tensor, so
+    # materializing all 2610 views exhausts host RAM (getTrainCameras() is a
+    # lazy FourDGSdataset wrapper; the render.py path iterates it the same way).
+    train_cameras = scene.getTrainCameras()
+    base_dataset = getattr(train_cameras, "dataset", train_cameras)
+    names = [str(v) for v in base_dataset.image_cam_names]
+    if hasattr(base_dataset, "image_frame_indices"):
+        frame_ids = [int(v) for v in base_dataset.image_frame_indices]
+    else:
+        frame_ids = list(range(len(names)))
+    grouped = group_indices(names, frame_ids)
     camera_subset = getattr(args, "cameras", "")
     if camera_subset:
         keep = {c.strip() for c in camera_subset.split(",") if c.strip()}
@@ -325,12 +355,10 @@ def main() -> None:
     import imageio
 
     to8b = lambda x: (255 * np.clip(x.cpu().numpy(), 0, 1)).astype(np.uint8)
-    camera_frame_counts: dict[str, int] = {}
-
-    for cam_name, indexed_views in grouped.items():
-        if max_frames is not None:
-            indexed_views = indexed_views[: int(max_frames)]
-        camera_frame_counts[cam_name] = len(indexed_views)
+    camera_frame_counts: dict[str, int] = {
+        cam_name: (len(indices) if max_frames is None else min(len(indices), int(max_frames)))
+        for cam_name, indices in grouped.items()
+    }
 
     for variant_name, branch, filter_name in variants:
         keep_mask = select_diagnostic_indices(
@@ -353,14 +381,15 @@ def main() -> None:
             if filter_name != "none":
                 drop_idx = torch.from_numpy(np.flatnonzero(~keep_mask)).to(original_opacity.device)
                 gaussians._opacity[drop_idx] = _OPACITY_DROP_PREACTIVATION
-            for cam_name, indexed_views in grouped.items():
+            for cam_name, indices in grouped.items():
                 if max_frames is not None:
-                    indexed_views = indexed_views[: int(max_frames)]
+                    indices = indices[: int(max_frames)]
                 video_path = variant_dir / f"{cam_name}.mp4"
                 temporary = video_path.with_suffix(".tmp.mp4")
                 writer = imageio.get_writer(temporary, fps=timing.fps)
                 try:
-                    for _, view in indexed_views:
+                    for ds_index in indices:
+                        view = train_cameras[ds_index]
                         with torch.no_grad():
                             rendering = render(
                                 view,
@@ -370,11 +399,12 @@ def main() -> None:
                                 cam_type=cam_type,
                                 motion_branch=branch,
                             )["render"]
+                        del view
                         writer.append_data(to8b(rendering).transpose(1, 2, 0))
                 finally:
                     writer.close()
                 os.replace(temporary, video_path)
-                print(f"[w9-render] wrote {video_path} ({len(indexed_views)} frames @ {timing.fps} fps)")
+                print(f"[w9-render] wrote {video_path} ({len(indices)} frames @ {timing.fps} fps)")
         finally:
             gaussians._opacity = original_opacity
 
