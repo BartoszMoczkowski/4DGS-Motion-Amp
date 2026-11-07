@@ -108,7 +108,23 @@ Do not select a grid solely by best PSNR.
 
 - **E3-rerun grid confirmed:** kplanes time resolution is **[64, 64, 64, 300]** (not 200).
 - **Analytic interpolation audit:** `scripts/w10_grid_audit.py` → `runs/w10_s0_forward_response/grid_audit.{json,md}`. Scalar linear interpolation of the 5.690745 Hz fundamental at camera timestamps: amplitude gain **0.62 (200 bins) / 0.81 (300 bins — the E3-rerun's grid) / 0.89 (400) / 0.97 (800)**, phase error ≤ 0.8°, off-target fraction 13% / 1.4% / 0.35% / 0.02%. Diagnostic model only, not a bound on the learned HexPlane basis — but strong preregistered motivation for the paired ablation.
-- **Paired training ablation (§5.2):** three runs on the real turbine scene, identical E3 configuration except `resolution[3]` ∈ {200, 400, 800}, **preregistered reduced budget of 6000 iterations** (ramp completes at 3000; identical across variants), the E3-rerun (300 bins, 15000 iterations) as the in-ladder reference. Runs live under `runs/w10_grid_ablation/`; per-variant component amplitude/responsibility, W8 branch metrics, static leakage, and held-out PSNR are compared after completion. Grid choice will not be made by PSNR alone.
+- **Paired training ablation (§5.2):** three runs on the real turbine scene, identical E3 configuration except `resolution[3]` ∈ {200, 400, 800}, **preregistered reduced budget of 6000 iterations** (ramp completes at 3000; identical across variants), the E3-rerun (300 bins, 15000 iterations) as the in-ladder reference. Grid choice will not be made by PSNR alone.
+
+#### §5.2 results (2026-11-07)
+
+| Variant | Component amp (mm) | q mean | HexPlane amp p50 (mm) | Component amp p50 (mm) | Final train PSNR (dB) |
+|---|---:|---:|---:|---:|---:|
+| 200 bins, 6000 it | 15.36 | 0.156 | **0.035** | 2.81 | 19.09 |
+| 400 bins, 6000 it | — (crashed ×2) | — | — | — | — |
+| 800 bins, 6000 it | 15.44 | 0.134 | **0.267** | 2.62 | 18.82 |
+| 300 bins (E3), 15000 it | 24.88 | 0.009 | 0.386 | 1.27 | 19.61 (stored) |
+
+Read-out:
+
+1. **Component amplitude is grid-invariant at fixed budget** (15.36 vs 15.44 mm): the learned HexPlane+decoder compensates for grid coarseness, confirming the §5.1 scalar model is not a bound. The E3-rerun's 24.88 mm reflects its 2.5× budget and amplitude prior, not its grid.
+2. **The grid shapes the residual/component split**: the 200-bin run's free residual is ~8× smoother (p50 0.035 vs 0.267 mm), pushing more motion into the shared component. Finer grids admit more free high-frequency residual — directly relevant to W13's "residual does not own, duplicate, or cancel the target" gate.
+3. **Confirmed training-stability defect**: the 400-bin arm crashed twice (iters 1863 and 3553) with `AssertionError: Component parameter components.0.u_axis has non-finite gradient`. The retry was healthy through iter 3500 (gates HEALTHY, loss 0.11) then lost one batch (psnr 14→7.5) and went NaN — an intermittent post-ramp numerical event, not a forward-path defect (S0 tests all pass). Recorded for a W15-class minimal repair (non-finite-grad step skip with a counter, plus lever-arm-aware rotation-gradient bounds); the hard assert correctly prevented silent corruption.
+4. No grid is selected here; 200/800 bracket the behavior and the split-residual finding feeds W13. PSNR differences (19.09 vs 18.82) are minor and not the deciding metric, per protocol.
 
 ### Stop-condition status
 
