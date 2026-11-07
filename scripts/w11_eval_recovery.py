@@ -26,6 +26,48 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 
+def _read_ply_xyz(path: Path) -> np.ndarray:
+    """Read vertex xyz from a binary PLY (matches the generator's writer)."""
+    raw = Path(path).read_bytes()
+    marker = raw.index(b"end_header\n") + len(b"end_header\n")
+    header = raw[:marker].decode("ascii")
+    n = 0
+    for line in header.splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[0] == "element" and parts[1] == "vertex":
+            n = int(parts[2])
+    stride = 4 * 6 + 3  # 6 float32 + 3 uchar, per the generator's writer
+    payload = np.frombuffer(raw[marker : marker + n * stride], dtype=np.uint8).reshape(n, stride)
+    xyz = payload[:, :12].copy().view(np.float32).reshape(n, 3)
+    return xyz.astype(np.float64)
+
+
+def _kdtree(xyz: np.ndarray):
+    try:
+        from scipy.spatial import cKDTree
+
+        return cKDTree(xyz)
+    except ImportError:
+        pass
+    try:
+        from sklearn.neighbors import KDTree
+
+        return KDTree(xyz)
+    except ImportError:
+        pass
+
+    class _Brute:
+        def __init__(self, ref):
+            self.ref = ref
+
+        def query(self, pts, k=1):
+            d = np.linalg.norm(pts[:, None, :] - self.ref[None, :, :], axis=2)
+            idx = np.argmin(d, axis=1)
+            return np.take_along_axis(d, idx[:, None], axis=1)[:, 0], idx
+
+    return _Brute(xyz)
+
+
 def ari(labels_true: np.ndarray, labels_pred: np.ndarray) -> float:
     """Adjusted Rand index (contingency-table form, no sklearn dependency)."""
     from collections import Counter
@@ -81,8 +123,22 @@ def main() -> None:
     npz = np.load(args.branch_export)
     times = npz["physical_times_s"].astype(np.float64)
     f0 = gt["f0_hz"]
-    membership = np.asarray(gt["membership"], dtype=np.int64)  # 1 = moving housing
-    assert membership.shape[0] == npz["canonical_xyz"].shape[0], "GT membership/population mismatch"
+    n_pts = int(npz["canonical_xyz"].shape[0])
+
+    # Densification changes the population: recover GT membership by nearest
+    # initial-point label (the initial PLY rows align with gt.json membership).
+    gt_scene = Path(args.gt).parent
+    init_xyz = _read_ply_xyz(gt_scene / "points3D_multipleview.ply")
+    init_membership = np.asarray(gt["membership"], dtype=np.int64)
+    if init_membership.shape[0] != init_xyz.shape[0]:
+        raise ValueError("gt.json membership does not match the initial PLY")
+    tree = _kdtree(init_xyz)
+    dist, idx = tree.query(npz["canonical_xyz"], k=1)
+    matched = dist <= 0.075  # 7.5 cm surface tolerance
+    membership = init_membership[idx]
+    membership = np.where(matched, membership, -1)  # -1 = unknown / off-surface
+    print(f"GT membership recovered for {int(matched.sum())}/{n_pts} "
+          f"({float(matched.mean()):.1%}); unknown excluded from label metrics")
 
     # --- component parameter recovery ---
     learned_amp = float(comp["effective_amplitude_m"])
@@ -98,10 +154,11 @@ def main() -> None:
     gt_axis = gt_axis / np.linalg.norm(gt_axis)
     axis_dot = float(axis @ gt_axis)
 
-    # --- responsibility assignment vs GT membership ---
-    q = np.asarray(npz["responsibilities"]).reshape(membership.shape[0], -1)[:, 0]
+    # --- responsibility assignment vs GT membership (matched points only) ---
+    q = np.asarray(npz["responsibilities"]).reshape(n_pts, -1)[:, 0]
+    matched_mask = membership >= 0
     pred = (q > 0.5).astype(np.int64)
-    ari_score = ari(membership, pred)
+    ari_score = ari(membership[matched_mask], pred[matched_mask])
     tp = int(((pred == 1) & (membership == 1)).sum())
     fp = int(((pred == 1) & (membership == 0)).sum())
     fn = int(((pred == 0) & (membership == 1)).sum())
