@@ -1,6 +1,6 @@
 # W11 (T59) — Staged synthetic recovery and independent real-data observability
 
-**Status:** in progress — S1 first result FAILS recovery gates (decisive); O1 audit and a 15000-iteration budget confirmation running
+**Status:** in progress — no valid, user-accepted S1 fixture (v1 invalid; v2 visually rejected); O1 remains a partial three-camera image-domain audit; W12 blocked
 **Phase:** 15 (Evidence-Gated Recovery and Redesign)  
 **Depends on:** W8 (T56) and W10 (T58)  
 **Experiments:** S1–S8 (one-factor synthetic recovery) and O1 (existing-footage observation audit)  
@@ -102,7 +102,7 @@ If raw target-band modes are not repeatable across time windows and static contr
 5. **Synthetic passes and real 2D evidence is weak:** prioritize recapture and independent sensing over more 4DGS training.
 6. **Reference tracks are inadequate:** return `INCONCLUSIVE`; do not treat them as clean falsification or as a pass.
 
-## 6. Deliverables and stop conditions
+## 6. Deliverables, acceptance gate, and stop conditions
 
 **Deliverables:**
 
@@ -112,43 +112,49 @@ If raw target-band modes are not repeatable across time windows and static contr
 - static, compression, photometric, and row-phase control report;
 - explicit model-versus-observation decision for W12 and any recapture planning.
 
-**Stop conditions:** an S0 failure invalidates the suite; changing several factors without paired controls invalidates attribution; low-quality reference tracks cannot support a physical pass; unstable real target-band evidence blocks claims that a higher-capacity model solved recovery.
+### Synthetic-scene acceptance gate
+
+Scene work remains scene-only until acceptance: do not modify or run training, evaluation, O1, or unrelated infrastructure. Produce a smoke capture and present all of the following for review:
+
+- an all-camera contact sheet at representative first/middle/last motion phases;
+- close crops of the moving asset in every camera;
+- side-by-side comparisons with representative real footage;
+- a motion-exaggerated preview showing that only the intended object moves;
+- a separately labeled technical-QA report covering geometry, timing, visibility, actual rendered-asset coverage, and motion amplitude.
+
+Technical QA is not visual acceptance. Nonblank frames, temporal variation, projected bounding-box area, and configured-frequency agreement are sanity checks only; they cannot approve composition, recognizability, lighting, framing, or experimental usability. Every new scene version begins in this state:
+
+```text
+visual_acceptance: PENDING_USER
+full_capture: BLOCKED
+conversion_training_evaluation: BLOCKED
+```
+
+Only the user's explicit `ACCEPT <scene-version>` changes that state. An agent must not approve its own scene, interpret a previous technical-QA artifact as approval, or continue to full capture, conversion, training, evaluation, W12, or another scene version while acceptance is pending or rejected.
+
+After a failed smoke, make at most one targeted correction; stop and report after a second failed smoke. Do not relax thresholds to obtain a pass or use a full capture for debugging. A user question or criticism pauses execution pending explicit direction.
+
+**Other stop conditions:** an S0 failure invalidates the suite; changing several factors without paired controls invalidates attribution; low-quality reference tracks cannot support a physical pass; unstable real target-band evidence blocks claims that a higher-capacity model solved recovery.
 
 ---
 
 ## 7. Implementation status (2026-11-07)
 
-### Synthetic harness (S-stages)
+### Post-mortem: prior S1 is INVALID — fixture QA failed
 
-- `scripts/w11_synth_scene.py` — deterministic scene generator per the §2 contract: the REAL ten-camera poses and per-camera physical timestamps; a textured axis-aligned room fitted to the camera/housing bounding box with an empirical visibility loop (the moving housing must win the z-buffer ≥800 px in every camera); one rigid textured housing (0.7 × 0.44 m) at the deepest all-camera-visible point, translating sinusoidally at 5.690745 Hz, amplitude 0.36 mm → 0.37–0.55 px projected (contract 0.1–0.7 px); 24k initial points; exact GT motion/membership in `gt.json`. Renderer: exact texture→pixel homography from pipeline-projected corners + camera-frame plane depth (avoids the pipeline's non-pinhole `full_proj_transform`), bilinear sampling. Training runs through the production `train.py` unmodified (W4 component config, fixed offsets, motion-mask weighting off, motion components on).
-- `scripts/w11_eval_recovery.py` — component amplitude/phase/direction vs GT, responsibility ARI vs GT membership (recovered through densification by nearest initial point, ≤7.5 cm; unmatched floaters excluded), static leakage, moving-band dominance. Preregistered gates: amplitude ratio 0.8–1.25, phase ≤10°, ARI ≥0.8, background p99 <0.1 mm, component band dominant on moving points.
+The first S1 harness (`scripts/w11_synth_scene.py`, commits `eb7f959`–`63c2db1`) used a bespoke homography rasterizer. The session spent approximately 3 h 35 min across 31 generation attempts, repeatedly rewriting projection/placement/near-plane logic. Several commands masked generator failures through pipelines ending in `tail` without `pipefail`, and full 2,610-frame jobs were started before a one-frame-per-camera visual gate.
 
-### S1 first result (6000 iterations, preregistered budget): **FAILS — and the failure is decisive**
+The final saved fixture does not meet the §2 contract: cam01 contains fractured checkerboard geometry, and cam02/cam09/cam10 are predominantly blank with only 0.616%, 0.329%, and 0.076% non-white coverage respectively. The 800-pixel visibility threshold and center-in-frame check were insufficient. The claimed projected amplitudes were upper bounds (`A*f/depth`), not projected GT endpoints; the S1 images omitted the nominal 10 ms exposure; wall point colors were sampled at unrelated UVs; and S1 training densified/pruned a population that was supposed to retain stable IDs and exact membership.
 
-| Gate | Result | Verdict |
-|---|---|---|
-| Amplitude ratio 0.8–1.25 | 2.93 (learned 1.055 mm vs GT 0.36 mm) | FAIL |
-| Phase ≤10° | 63.4° | FAIL |
-| Direction (axis cos) | −0.07 (near-orthogonal) | FAIL |
-| Responsibility ARI ≥0.8 | ≈0.0001 (q undifferentiated: 0.298 moving vs 0.308 static) | FAIL |
-| Static leakage <0.1 mm p99 | 1.49 mm via the component | FAIL |
-| Component band dominant on movers | moving component p50 0.65 mm vs residual 0.03 mm | PASS |
+Consequently the 6k/15k amplitude, phase, ARI, static-leakage, and budget results are retained only as diagnostics on an invalid fixture. They cannot establish that perfect-case recovery fails, and the “65% off-surface floaters” claim is not a controlled densification finding. W12 remains blocked pending a valid S1.
 
-Interpretation per §5(1): the failure is in **initialization, loss balance, regularization, or motion parameterization** — not the observation process. Even with perfect timing, clean textures, a single rigid mode, and no occlusion, the W4 shared component over-amplifies ~3×, gets phase and axis structurally wrong, assigns responsibilities at chance level, and smears ~0.9 mm into static background — while still concentrating the movers' energy in its band (HexPlane residual stays nearly silent on movers). This is the direct evidence motivating the W12 normalized shared SE(3)/Fourier redesign; S2–S8 cannot pass against this base machinery and should be re-run after it.
+### Replacement S1 attempt — v2 visually REJECTED and removed
 
-Secondary finding: densification produced ~65% off-surface floaters even in this perfect synthetic scene (21.5k/61k matched to GT surfaces) — the degeneracy W9 documented on real captures is an upstream densification behavior, not data-specific.
+- `assets/w11_s1_v2/MovingHousing.glb` and `asset_manifest.json` retain the user-supplied Kimi 3D Make source asset and its provenance. Asset validity does not imply scene acceptance.
+- The rejected v2 harness used Isaac Sim/USD, real camera poses/timing, and automated technical checks, but its composition and use of the asset failed user visual inspection. Nonblank frames, temporal variation, projected endpoints, and bounding-box area did not establish usability.
+- The v1/v2 scene harnesses, generated captures, training outputs, presets, tests, and derived USD inputs were removed during cleanup. They must not be restored or cited as a valid fixture. Any replacement scene is a new version beginning at `PENDING_USER` under §6.
+- S1 remains at 6,000 iterations with fixed offsets and one W4 Fourier component. Densification remains an S2 factor. A future accepted run must produce separate, run-versioned evaluation artifacts and canonical manifests; a 15k run must never overwrite the 6k report.
 
-Non-convergence check: the 15000-iteration confirmation run (identical except budget, PSNR 34.4) **also fails every recovery gate, worse on amplitude** — ratio 2.93 → 4.19, phase 63° → 35° (different wrong answer), axis still near-orthogonal (cos 0.05), ARI still 0, background component-leakage 0.59 mm p50. The HexPlane residual keeps the background cleanly static (0.009 mm p50); the component smears motion everywhere with undifferentiated responsibilities (q ≈ 0.28–0.29 on both classes). More budget improves appearance while the motion estimate drifts further from GT — under-convergence is ruled out; the defect is in the motion parameterization/loss balance. This closes the S1 question and feeds W12 directly.
+### O1 existing-footage audit — incomplete
 
-**S1 verdict: perfect-case recoverability is NOT established with the current W4 component machinery.** Per the §5 decision logic the failure is model-side (initialization / loss balance / regularization / motion parameterization), while O1 shows the real observation process carries repeatable target-band structure. W12 (normalized shared SE(3)/Fourier motion) is the designated next step, with S2–S8 to be re-run against the redesigned machinery; the synthetic harness and GT contract are reusable as-is.
-
-### O1 existing-footage audit
-
-- `scripts/w11_o1_phasor_maps.py` — per-pixel single-bin DFT phasor maps at f0 with actual per-camera physical timestamps; window-split repeatability (amplitude correlation + normalized phase coherence); static-region floor via the capture's 6–9 Hz motion-mask priors; preregistered REPEATABLE / ABSENT / CONTAMINATED / INCONCLUSIVE classification. Maps are independent spatial evidence only (§4.2) and lower no optical gate.
-- **O1 result (2026-11-07, cam01/cam02/cam09 audited):**
-  - **cam02: REPEATABLE** — 472k significant pixels, window amplitude correlation 0.997, phase coherence 0.999, motion-region median amplitude 4.23 gray levels vs 0.16 static floor (26×). The amplitude map lights up the turbine front face and frame edges with the background dark.
-  - **cam09: REPEATABLE** — 453k significant pixels, correlation 0.997, coherence 0.998, 3.31 vs 0.16 (21×).
-  - **cam01: ABSENT by the preregistered rule** (motion-region median 0.40 gray levels vs 0.13 static; ratio 2.99 at the >3.0 threshold — borderline weak, coherent but near the noise floor).
-  - The remaining seven cameras are not yet audited; coverage is incomplete. Verdict: **real target-band evidence is repeatable and spatially structured in the strong audited views** — the footage genuinely contains coherent f0 motion, independent of any 4DGS model.
-- Prior W2/W8 optical tracks remain: three-view partial support, most cameras rejected on R²/amplitude — recorded as INCONCLUSIVE, not negative evidence (§4.1). The full-field maps and the patch tracks are consistent: strong views carry real coherent energy; weak views stay weak.
-- Decision-logic consequence (§5.4): real 2D modes are strong while 4D recovery fails (S1) — the modes should guide constrained multi-view triangulation or component fitting in W12/W14 rather than raising deformation capacity.
+The exploratory O1 v1/v2 scripts and generated maps produced during the failed S1 sessions were removed during cleanup. They were partial three-camera image-domain analyses, not completed physical-observability evidence. O1 must be reimplemented and rerun through the accepted workflow before making any observability, W12, or W14 decision.

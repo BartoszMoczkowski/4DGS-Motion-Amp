@@ -310,6 +310,14 @@ These conventions are locked in `orchestrator/planning/INSTRUCTIONS.md` and appl
 - **Every task ends with verification.** CPU-only work must be verifiable in the sandbox; GPU work gets a real-hardware checklist or test.
 - **Keep old `.sh` scripts working** until orchestrator parity is reached.
 
+### Synthetic-scene acceptance and stop rules
+
+- **Scene-only scope.** Until the scene is accepted, do not modify or run training, evaluation, O1, or unrelated infrastructure. Keep the task within its declared scene/config/capture scope.
+- **Human visual acceptance.** Technical QA (geometry, timing, frame counts, visibility, and amplitude) is not visual acceptance. An agent must not visually approve its own scene. Every new version starts as `visual_acceptance: PENDING_USER`; only the user's explicit `ACCEPT <scene-version>` authorizes full capture, conversion, training, evaluation, or other downstream work.
+- **Smoke circuit breaker.** After a failed smoke, make at most one targeted correction. Stop and report after a second failed smoke. Never weaken acceptance criteria to obtain a pass, and never use a full capture as a debugging mechanism.
+- **Pause on feedback.** A user question or criticism about the scene pauses execution; answer and wait rather than inferring permission to continue patching.
+- **Canonical capture path.** Use the `amp capture` workflow and its configured capture locations. Do not write raw Omniverse captures under `runs/`.
+
 ## 8. Security considerations
 
 - **MCP server bearer token.** The HTTP MCP server requires `PIPELINE_MCP_TOKEN`. Generate it with `secrets.token_urlsafe(32)` and treat it like an API key. Do not commit tokens or hardcode defaults.
