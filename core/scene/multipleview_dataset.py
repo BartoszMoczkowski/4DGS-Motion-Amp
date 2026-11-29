@@ -284,7 +284,10 @@ class multipleview_dataset(Dataset):
 
     def load_images_path(self, cam_folder, cam_extrinsics, cam_intrinsics, split):
         cam01_path = os.path.join(cam_folder, "cam01")
-        image_length = len(os.listdir(cam01_path)) if os.path.isdir(cam01_path) else 0
+        image_length = len([
+            name for name in os.listdir(cam01_path)
+            if name.startswith("frame_") and os.path.splitext(name)[1].lower() in {".jpg", ".jpeg", ".png"}
+        ]) if os.path.isdir(cam01_path) else 0
         self.image_length = image_length
 
         image_paths = []
@@ -318,6 +321,10 @@ class multipleview_dataset(Dataset):
                 image_path = os.path.join(
                     images_folder, "frame_" + str(num).zfill(5) + ".jpg"
                 )
+                if not os.path.exists(image_path):
+                    png_path = os.path.splitext(image_path)[0] + ".png"
+                    if os.path.exists(png_path):
+                        image_path = png_path
                 image_paths.append(image_path)
                 image_poses.append((R, T))
                 image_cam_names.append(cam_name)
