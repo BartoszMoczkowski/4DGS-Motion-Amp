@@ -1,0 +1,27 @@
+# Scene preset for the W11 (T59) S1 synthetic fixture v4: TurbineRoom.usdz with the real
+# lego_turbine_base 10-camera layout and a fundamental-only housing translation at f0.
+# The capture itself lives outside the pipeline (scripts/w11_s1_v4_capture.py, accepted
+# 2026-11-10) and is seeded as the external "capture" artifact; this preset runs
+# convert.default -> train.default only.
+
+extends: base
+name: w11_s1_v4
+
+convert:
+  name: w11_s1_v4
+  near: 0.02
+  far: 100.0
+  target_radius: 4.0
+
+model:
+  source_path: "data/multipleview/w11_s1_v4"
+  model_path: "output/multipleview/w11_s1_v4"
+
+train:
+  port: 6023
+  expname: "multipleview/w11_s1_v4"
+
+optim:
+  # Same fix as pump01.yaml: base's default 3000 collides with coarse_iterations,
+  # resetting opacity right as the fine-stage deformation network engages -> nan loss.
+  opacity_reset_interval: 60000
