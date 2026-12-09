@@ -1,0 +1,104 @@
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-12-08T15:53:30Z",
+  "reference_point": "front_lens_center",
+  "default_unit": "cm",
+  "cameras": [
+    "cam01",
+    "cam02",
+    "cam03",
+    "cam04",
+    "cam05",
+    "cam06",
+    "cam07",
+    "cam08",
+    "cam09",
+    "cam10"
+  ],
+  "pairs": [
+    {
+      "pair_id": "cam01__cam06",
+      "cam_a": "cam01",
+      "cam_b": "cam06",
+      "reason": "Cross-rig long baseline",
+      "distance_m": 1.13,
+      "raw_value": 113.0,
+      "unit": "cm",
+      "status": "measured",
+      "measured_at": "2026-12-08T15:50:23Z",
+      "notes": ""
+    },
+    {
+      "pair_id": "cam02__cam07",
+      "cam_a": "cam02",
+      "cam_b": "cam07",
+      "reason": "Cross-rig long baseline",
+      "distance_m": 0.38,
+      "raw_value": 38.0,
+      "unit": "cm",
+      "status": "measured",
+      "measured_at": "2026-12-08T15:50:59Z",
+      "notes": ""
+    },
+    {
+      "pair_id": "cam03__cam08",
+      "cam_a": "cam03",
+      "cam_b": "cam08",
+      "reason": "Cross-rig long baseline",
+      "distance_m": 0.85,
+      "raw_value": 85.0,
+      "unit": "cm",
+      "status": "measured",
+      "measured_at": "2026-12-08T15:51:32Z",
+      "notes": ""
+    },
+    {
+      "pair_id": "cam04__cam09",
+      "cam_a": "cam04",
+      "cam_b": "cam09",
+      "reason": "Cross-rig long baseline",
+      "distance_m": 1.04,
+      "raw_value": 104.0,
+      "unit": "cm",
+      "status": "measured",
+      "measured_at": "2026-12-08T15:52:08Z",
+      "notes": ""
+    },
+    {
+      "pair_id": "cam05__cam10",
+      "cam_a": "cam05",
+      "cam_b": "cam10",
+      "reason": "Cross-rig long baseline",
+      "distance_m": 1.07,
+      "raw_value": 107.0,
+      "unit": "cm",
+      "status": "measured",
+      "measured_at": "2026-12-08T15:52:41Z",
+      "notes": ""
+    },
+    {
+      "pair_id": "cam01__cam03",
+      "cam_a": "cam01",
+      "cam_b": "cam03",
+      "reason": "Triangulation chord",
+      "distance_m": 0.89,
+      "raw_value": 89.0,
+      "unit": "cm",
+      "status": "measured",
+      "measured_at": "2026-12-08T15:53:09Z",
+      "notes": ""
+    },
+    {
+      "pair_id": "cam03__cam06",
+      "cam_a": "cam03",
+      "cam_b": "cam06",
+      "reason": "Triangulation chord",
+      "distance_m": 0.57,
+      "raw_value": 57.0,
+      "unit": "cm",
+      "status": "measured",
+      "measured_at": "2026-12-08T15:53:30Z",
+      "notes": ""
+    }
+  ]
+}

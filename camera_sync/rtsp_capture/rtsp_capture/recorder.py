@@ -280,6 +280,8 @@ class RecordingSession:
     wall_start: float = 0.0
     wall_stop: float = 0.0
     exit_code: int = 0
+    scale_measurements_file: str | None = None
+    scale_measured_pairs: int = 0
 
 
 def _write_manifest(session: RecordingSession) -> Path:
@@ -299,7 +301,7 @@ def _write_manifest(session: RecordingSession) -> Path:
             entry["last_error"] = thread.error
         cameras[thread.cfg.camera_id] = entry
 
-    manifest = {
+    manifest: dict[str, Any] = {
         "run_id": session.run_id,
         "wall_start": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(session.wall_start)),
         "wall_stop": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(session.wall_stop)),
@@ -308,6 +310,9 @@ def _write_manifest(session: RecordingSession) -> Path:
         "camera_count": len(session.cameras),
         "cameras": cameras,
     }
+    if session.scale_measurements_file:
+        manifest["scale_measurements"] = session.scale_measurements_file
+        manifest["scale_measured_pairs"] = session.scale_measured_pairs
     manifest_path = session.output_dir / "recording_manifest.json"
     with manifest_path.open("w", encoding="utf-8") as fh:
         json.dump(manifest, fh, indent=2)

@@ -6,9 +6,11 @@ Handles:
 - White balance (Auto / Manual / Gains)
 - Exposure & Shutter controls
 - Picture settings (Brightness, Contrast, Saturation, Sharpness)
-- Illuminator / White light controls (On, Off, Auto, Brightness)
-- Hardware camera identification (light flashing / pulsing)
-- Low-resolution snapshot retrieval (/cgi-bin/snapshot.cgi)
+- Illuminator / White light controls with runtime CGI schema auto-discovery
+  (Lighting_V2 + LightingScheme, Lighting v1, CoaxialControlIO fallback)
+- Hardware camera identification (single-camera and camera-pair flashing)
+- Low-resolution snapshot retrieval (/cgi-bin/snapshot.cgi) with per-camera
+  persistent HTTP sessions and an on-demand 2 FPS in-memory snapshot cache
 - Complete offline mock simulator for development without live cameras
 """
 
@@ -16,6 +18,7 @@ from __future__ import annotations
 
 import io
 import math
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -23,9 +26,11 @@ from typing import Any
 
 try:
     import requests
+    from requests.adapters import HTTPAdapter
     from requests.auth import HTTPDigestAuth
 except ImportError:  # pragma: no cover
     requests = None
+    HTTPAdapter = None
     HTTPDigestAuth = None
 
 try:
@@ -34,6 +39,21 @@ except ImportError:  # pragma: no cover
     Image = None
     ImageDraw = None
     ImageFont = None
+
+
+_LIGHTING_V2_KEY_RE = re.compile(r"^table\.Lighting_V2\[(\d+)\]\[(\d+)\]\[(\d+)\]\.(.+)$")
+_LIGHTING_V1_KEY_RE = re.compile(r"^table\.Lighting\[(\d+)\]\[(\d+)\]\.(.+)$")
+_LIGHTING_SCHEME_KEY_RE = re.compile(r"^table\.LightingScheme\[(\d+)\]\[(\d+)\]\.(LightingMode|Mode)$")
+
+_BRIGHTNESS_FIELD_CANDIDATES = (
+    "MiddleLight[0].Light",
+    "NearLight[0].Light",
+    "FarLight[0].Light",
+    "Correction",
+)
+
+_SNAPSHOT_POLL_INTERVAL_SEC = 0.5
+_SNAPSHOT_IDLE_TIMEOUT_SEC = 15.0
 
 
 @dataclass
@@ -61,6 +81,8 @@ class CameraLightConfig:
     mode: str = "Off"        # "Manual", "Off", "Auto"
     brightness: int = 100    # 0 - 100
     is_flashing: bool = False
+    backend: str = "unknown"  # "lighting_v2", "lighting_v1", "coaxial", "mock", "unknown"
+    last_error: str | None = None
 
 
 @dataclass
@@ -73,6 +95,17 @@ class CameraState:
     light: CameraLightConfig = field(default_factory=CameraLightConfig)
     last_seen: float = 0.0
     error: str | None = None
+
+
+@dataclass
+class SnapshotCacheEntry:
+    jpeg: bytes | None = None
+    seq: int = 0
+    captured_at: float = 0.0
+    last_requested_at: float = 0.0
+    error: str | None = None
+    consecutive_failures: int = 0
+    stale: bool = False
 
 
 def _parse_dahua_response(text: str) -> dict[str, str]:
@@ -95,19 +128,42 @@ class DahuaController:
         password: str = "",
         timeout: float = 2.0,
         mock_mode: bool = False,
+        snapshot_poll_interval: float = _SNAPSHOT_POLL_INTERVAL_SEC,
+        snapshot_idle_timeout: float = _SNAPSHOT_IDLE_TIMEOUT_SEC,
     ):
         self.user = user
         self.password = password
         self.timeout = timeout
         self.mock_mode = mock_mode
+        self.snapshot_poll_interval = snapshot_poll_interval
+        self.snapshot_idle_timeout = snapshot_idle_timeout
+
         self._states: dict[str, CameraState] = {}
         self._lock = threading.Lock()
+        self._shutdown = threading.Event()
+
+        # Per-camera HTTP sessions (reuses TCP connections & Digest auth nonces)
+        self._cgi_sessions: dict[str, Any] = {}
+        self._cgi_locks: dict[str, threading.Lock] = {}
+        self._snapshot_sessions: dict[str, Any] = {}
+
+        # Per-camera lighting backend discovery cache & flash cancellation
+        self._lighting_caps: dict[str, dict[str, Any]] = {}
         self._flash_threads: dict[str, threading.Thread] = {}
+        self._flash_cancels: dict[str, threading.Event] = {}
+
+        # Per-camera snapshot cache & background pollers
+        self._snapshot_cache: dict[str, SnapshotCacheEntry] = {}
+        self._snapshot_pollers: dict[str, threading.Thread] = {}
+        self._snapshot_lock = threading.Lock()
 
     def register_camera(self, camera_id: str, ip: str) -> CameraState:
         with self._lock:
             if camera_id not in self._states:
-                self._states[camera_id] = CameraState(camera_id=camera_id, ip=ip)
+                state = CameraState(camera_id=camera_id, ip=ip)
+                if self.mock_mode:
+                    state.light.backend = "mock"
+                self._states[camera_id] = state
             return self._states[camera_id]
 
     def get_state(self, camera_id: str) -> CameraState | None:
@@ -118,9 +174,51 @@ class DahuaController:
         with self._lock:
             return dict(self._states)
 
+    def close(self) -> None:
+        """Stop background pollers/flashes and close HTTP sessions."""
+        self._shutdown.set()
+        for cancel in list(self._flash_cancels.values()):
+            cancel.set()
+        for sess in list(self._cgi_sessions.values()) + list(self._snapshot_sessions.values()):
+            try:
+                sess.close()
+            except Exception:
+                pass
+        self._cgi_sessions.clear()
+        self._snapshot_sessions.clear()
+
     # ------------------------------------------------------------------
-    # HTTP helper
+    # HTTP session helpers
     # ------------------------------------------------------------------
+
+    def _build_session(self) -> Any:
+        sess = requests.Session()
+        sess.auth = HTTPDigestAuth(self.user, self.password)
+        if HTTPAdapter is not None:
+            adapter = HTTPAdapter(pool_connections=1, pool_maxsize=2)
+            sess.mount("http://", adapter)
+            sess.mount("https://", adapter)
+        return sess
+
+    def _get_cgi_session(self, ip: str) -> tuple[Any, threading.Lock]:
+        with self._lock:
+            sess = self._cgi_sessions.get(ip)
+            if sess is None:
+                sess = self._build_session()
+                self._cgi_sessions[ip] = sess
+            lock = self._cgi_locks.get(ip)
+            if lock is None:
+                lock = threading.Lock()
+                self._cgi_locks[ip] = lock
+            return sess, lock
+
+    def _get_snapshot_session(self, ip: str) -> Any:
+        with self._lock:
+            sess = self._snapshot_sessions.get(ip)
+            if sess is None:
+                sess = self._build_session()
+                self._snapshot_sessions[ip] = sess
+            return sess
 
     def _cgi_request(
         self,
@@ -135,12 +233,13 @@ class DahuaController:
             return False, "requests library not installed"
 
         url = f"http://{ip}/cgi-bin/{script}"
-        auth = HTTPDigestAuth(self.user, self.password)
+        sess, ip_lock = self._get_cgi_session(ip)
         try:
-            if method.upper() == "GET":
-                resp = requests.get(url, params=params, auth=auth, timeout=self.timeout)
-            else:
-                resp = requests.post(url, data=params, auth=auth, timeout=self.timeout)
+            with ip_lock:
+                if method.upper() == "GET":
+                    resp = sess.get(url, params=params, timeout=self.timeout)
+                else:
+                    resp = sess.post(url, data=params, timeout=self.timeout)
             if resp.status_code == 200:
                 if resp.text.strip().lower().startswith("error"):
                     return False, resp.text
@@ -407,61 +506,408 @@ class DahuaController:
         return True, "OK"
 
     # ------------------------------------------------------------------
-    # Lighting & Hardware Identification Flash
+    # Lighting Auto-Discovery & Hardware Identification Flash
     # ------------------------------------------------------------------
+
+    def detect_lighting_backend(self, camera_id: str, force: bool = False) -> dict[str, Any]:
+        """Probe the camera's CGI lighting schema and cache the detected backend.
+
+        Detection order:
+        1. ``Lighting_V2`` (+ optional ``LightingScheme``) — modern Dahua Dual-Light / Full-Color
+        2. ``Lighting`` (v1) — classic Dahua illuminator schema
+        3. ``coaxial`` — ``CoaxialControlIO.cgi`` (TiOC active-deterrence white light)
+        """
+        state = self.get_state(camera_id)
+        if not state:
+            return {"backend": "unknown"}
+        if self.mock_mode:
+            cap = {"backend": "mock"}
+            state.light.backend = "mock"
+            return cap
+        if not force and camera_id in self._lighting_caps:
+            return self._lighting_caps[camera_id]
+
+        # 1. Try Lighting_V2
+        ok_v2, text_v2 = self._cgi_request(state.ip, "configManager.cgi", {
+            "action": "getConfig",
+            "name": "Lighting_V2",
+        })
+        if ok_v2:
+            parsed = _parse_dahua_response(text_v2)
+            groups: dict[tuple[int, int, int], set[str]] = {}
+            for key in parsed:
+                m = _LIGHTING_V2_KEY_RE.match(key)
+                if m:
+                    ch, prof, light_idx, field_name = (
+                        int(m.group(1)),
+                        int(m.group(2)),
+                        int(m.group(3)),
+                        m.group(4),
+                    )
+                    groups.setdefault((ch, prof, light_idx), set()).add(field_name)
+            if groups:
+                # Prefer channel 0, profile 0 (or lowest), light_idx 1 (WhiteLight) else 0
+                ch0_profs = sorted({p for (c, p, _) in groups if c == 0})
+                chosen_ch = 0 if ch0_profs else sorted({c for (c, _, _) in groups})[0]
+                avail_profs = sorted({p for (c, p, _) in groups if c == chosen_ch})
+                chosen_prof = 0 if 0 in avail_profs else avail_profs[0]
+                avail_lights = sorted({l for (c, p, l) in groups if c == chosen_ch and p == chosen_prof})
+                chosen_light = 1 if 1 in avail_lights else avail_lights[0]
+                fields = groups[(chosen_ch, chosen_prof, chosen_light)]
+                brightness_fields = [f for f in _BRIGHTNESS_FIELD_CANDIDATES if f in fields]
+                if not brightness_fields:
+                    brightness_fields = ["MiddleLight[0].Light", "Correction"]
+
+                # Optionally check LightingScheme (field is LightingMode on -IL models, Mode on older)
+                scheme_key: str | None = None
+                scheme_field: str | None = None
+                scheme_orig: str | None = None
+                ok_sc, text_sc = self._cgi_request(state.ip, "configManager.cgi", {
+                    "action": "getConfig",
+                    "name": "LightingScheme",
+                })
+                if ok_sc:
+                    parsed_sc = _parse_dahua_response(text_sc)
+                    for sk, sv in parsed_sc.items():
+                        ms = _LIGHTING_SCHEME_KEY_RE.match(sk)
+                        if ms and int(ms.group(1)) == chosen_ch and int(ms.group(2)) == chosen_prof:
+                            scheme_field = ms.group(3)
+                            scheme_key = f"LightingScheme[{chosen_ch}][{chosen_prof}].{scheme_field}"
+                            scheme_orig = sv
+                            break
+
+                cap = {
+                    "backend": "lighting_v2",
+                    "prefix": f"Lighting_V2[{chosen_ch}][{chosen_prof}][{chosen_light}]",
+                    "config_name": "Lighting_V2",
+                    "brightness_fields": brightness_fields,
+                    "scheme_key": scheme_key,
+                    "scheme_field": scheme_field,
+                    "scheme_orig": scheme_orig,
+                    "scheme_white_value": "WhiteMode" if scheme_field == "LightingMode" else "WhiteLight",
+                }
+                self._lighting_caps[camera_id] = cap
+                state.light.backend = "lighting_v2"
+                return cap
+
+        # 2. Try Lighting (v1)
+        ok_v1, text_v1 = self._cgi_request(state.ip, "configManager.cgi", {
+            "action": "getConfig",
+            "name": "Lighting",
+        })
+        if ok_v1:
+            parsed = _parse_dahua_response(text_v1)
+            groups_v1: dict[tuple[int, int], set[str]] = {}
+            for key in parsed:
+                m = _LIGHTING_V1_KEY_RE.match(key)
+                if m:
+                    ch, prof, field_name = int(m.group(1)), int(m.group(2)), m.group(3)
+                    groups_v1.setdefault((ch, prof), set()).add(field_name)
+            if groups_v1:
+                chosen_ch, chosen_prof = (0, 0) if (0, 0) in groups_v1 else sorted(groups_v1)[0]
+                fields = groups_v1[(chosen_ch, chosen_prof)]
+                brightness_fields = [f for f in _BRIGHTNESS_FIELD_CANDIDATES if f in fields]
+                if not brightness_fields:
+                    brightness_fields = ["Correction"]
+                cap = {
+                    "backend": "lighting_v1",
+                    "prefix": f"Lighting[{chosen_ch}][{chosen_prof}]",
+                    "config_name": "Lighting",
+                    "brightness_fields": brightness_fields,
+                }
+                self._lighting_caps[camera_id] = cap
+                state.light.backend = "lighting_v1"
+                return cap
+
+        # 3. Fallback to CoaxialControlIO (TiOC white warning light)
+        cap = {"backend": "coaxial"}
+        self._lighting_caps[camera_id] = cap
+        state.light.backend = "coaxial"
+        return cap
+
+    def _apply_lighting_cap(
+        self,
+        state: CameraState,
+        cap: dict[str, Any],
+        mode: str,
+        brightness: int,
+        restore_scheme: bool = True,
+    ) -> tuple[bool, str]:
+        backend = cap.get("backend")
+
+        if backend in ("lighting_v2", "lighting_v1"):
+            prefix = cap["prefix"]
+            scheme_key = cap.get("scheme_key")
+            is_on = mode == "Manual" and brightness > 0
+
+            # Step 1 (ON): Switch LightingScheme to WhiteMode/WhiteLight in a
+            # separate setConfig call first (required on Dahua -IL cameras so
+            # subsequent Lighting_V2[...][1] updates are not ignored).
+            if is_on and scheme_key and not cap.get("_scheme_active"):
+                white_val = cap.get("scheme_white_value", "WhiteMode")
+                ok_sc, _ = self._cgi_request(state.ip, "configManager.cgi", {
+                    "action": "setConfig",
+                    scheme_key: white_val,
+                })
+                if not ok_sc and white_val == "WhiteMode":
+                    ok_sc, _ = self._cgi_request(state.ip, "configManager.cgi", {
+                        "action": "setConfig",
+                        scheme_key: "WhiteLight",
+                    })
+                    if ok_sc:
+                        cap["scheme_white_value"] = "WhiteLight"
+                if ok_sc:
+                    cap["_scheme_active"] = True
+
+            # Step 2: Apply Lighting_V2 / Lighting mode & brightness.
+            params: dict[str, Any] = {
+                "action": "setConfig",
+                f"{prefix}.Mode": mode,
+            }
+            for bf in cap.get("brightness_fields", ("Correction",)):
+                params[f"{prefix}.{bf}"] = brightness
+
+            ok, text = self._cgi_request(state.ip, "configManager.cgi", params)
+            if not ok:
+                return False, f"{backend} setConfig({mode}) failed: {text.strip()}"
+
+            # Readback verification
+            ok_rb, text_rb = self._cgi_request(state.ip, "configManager.cgi", {
+                "action": "getConfig",
+                "name": cap["config_name"],
+            })
+            if ok_rb:
+                parsed = _parse_dahua_response(text_rb)
+                actual_mode = parsed.get(f"table.{prefix}.Mode")
+                if actual_mode is not None and actual_mode != mode:
+                    return False, f"{backend} readback mismatch: mode={actual_mode!r} (expected {mode!r})"
+
+            # Step 3 (OFF): Restore original LightingScheme once finished.
+            if not is_on and restore_scheme and scheme_key and cap.get("scheme_orig"):
+                self._cgi_request(state.ip, "configManager.cgi", {
+                    "action": "setConfig",
+                    scheme_key: cap["scheme_orig"],
+                })
+                cap["_scheme_active"] = False
+            return True, "OK"
+
+        if backend == "coaxial":
+            io_val = 1 if mode == "Manual" and brightness > 0 else 0
+            ok, text = self._cgi_request(state.ip, "CoaxialControlIO.cgi", {
+                "action": "control",
+                "channel": 1,
+                "info[0].Type": 1,
+                "info[0].IO": io_val,
+            })
+            if not ok:
+                return False, f"coaxial control failed: {text.strip()}"
+            return True, "OK"
+
+        return False, f"Unsupported lighting backend: {backend!r}"
 
     def set_lighting(
         self,
         camera_id: str,
         mode: str = "Manual",
         brightness: int = 100,
+        restore_scheme: bool = True,
     ) -> tuple[bool, str]:
         state = self.get_state(camera_id)
         if not state:
             return False, f"Unknown camera {camera_id}"
 
-        state.light.mode = mode
-        state.light.brightness = max(0, min(100, brightness))
-
+        clamped_brightness = max(0, min(100, int(brightness)))
         if self.mock_mode:
+            state.light.mode = mode
+            state.light.brightness = clamped_brightness
+            state.light.backend = "mock"
+            state.light.last_error = None
             return True, "OK"
 
-        params = {
-            "action": "setConfig",
-            "Lighting[0][0].Mode": mode,
-            "Lighting[0][0].Correction": state.light.brightness,
-        }
-        ok, text = self._cgi_request(state.ip, "configManager.cgi", params)
-        return ok, text
+        cap = self.detect_lighting_backend(camera_id)
+        ok, msg = self._apply_lighting_cap(
+            state, cap, mode, clamped_brightness, restore_scheme=restore_scheme
+        )
+
+        # If a detected config backend failed, try coaxial as last-resort fallback
+        if not ok and cap.get("backend") != "coaxial":
+            coax_cap = {"backend": "coaxial"}
+            ok_coax, msg_coax = self._apply_lighting_cap(state, coax_cap, mode, clamped_brightness)
+            if ok_coax:
+                self._lighting_caps[camera_id] = coax_cap
+                state.light.backend = "coaxial"
+                ok, msg = True, "OK"
+            else:
+                msg = f"{msg}; fallback {msg_coax}"
+
+        if ok:
+            state.light.mode = mode
+            state.light.brightness = clamped_brightness
+            state.light.last_error = None
+            state.online = True
+            state.last_seen = time.time()
+            return True, "OK"
+
+        state.light.last_error = msg
+        state.error = msg
+        return False, msg
+
+    def _cancel_active_flash(self, camera_id: str) -> None:
+        ev = self._flash_cancels.get(camera_id)
+        if ev is not None:
+            ev.set()
+        th = self._flash_threads.get(camera_id)
+        if th is not None and th.is_alive() and th is not threading.current_thread():
+            th.join(timeout=1.0)
+
+    def wait_for_flash(self, camera_id: str, timeout: float = 10.0) -> None:
+        th = self._flash_threads.get(camera_id)
+        if th is not None and th.is_alive():
+            th.join(timeout=timeout)
 
     def flash_camera_light(
         self,
         camera_id: str,
         duration_sec: float = 3.0,
-        pulses: int = 4,
+        pulses: int = 3,
     ) -> bool:
-        """Flash or pulse the camera's light to identify its physical unit."""
+        """Flash or pulse the camera's light to identify its physical unit.
+
+        Performs the first ON command synchronously so CGI/network errors are
+        reported immediately via ``False`` and ``state.light.last_error``.
+        """
         state = self.get_state(camera_id)
         if not state:
             return False
 
+        self._cancel_active_flash(camera_id)
+
+        pulses = max(1, int(pulses))
+        half_cycle = max(0.05 if self.mock_mode else 0.45, duration_sec / (pulses * 2))
+
+        ok, msg = self.set_lighting(camera_id, mode="Manual", brightness=100)
+        if not ok:
+            state.light.is_flashing = False
+            state.light.last_error = msg
+            return False
+
+        cancel_ev = threading.Event()
+        self._flash_cancels[camera_id] = cancel_ev
+        state.light.is_flashing = True
+
         def _worker() -> None:
-            state.light.is_flashing = True
             try:
-                dt = duration_sec / (pulses * 2)
-                for _ in range(pulses):
-                    self.set_lighting(camera_id, mode="Manual", brightness=100)
-                    time.sleep(dt)
-                    self.set_lighting(camera_id, mode="Off", brightness=0)
-                    time.sleep(dt)
+                # First pulse is already ON; wait then turn OFF (keep scheme active between pulses)
+                if not cancel_ev.wait(half_cycle):
+                    self.set_lighting(camera_id, mode="Off", brightness=0, restore_scheme=False)
+                if cancel_ev.wait(half_cycle):
+                    return
+
+                for _ in range(pulses - 1):
+                    if cancel_ev.is_set() or self._shutdown.is_set():
+                        break
+                    self.set_lighting(camera_id, mode="Manual", brightness=100, restore_scheme=False)
+                    if cancel_ev.wait(half_cycle):
+                        break
+                    self.set_lighting(camera_id, mode="Off", brightness=0, restore_scheme=False)
+                    if cancel_ev.wait(half_cycle):
+                        break
             finally:
-                self.set_lighting(camera_id, mode="Off", brightness=0)
+                self.set_lighting(camera_id, mode="Off", brightness=0, restore_scheme=True)
                 state.light.is_flashing = False
 
         thread = threading.Thread(target=_worker, name=f"flash-{camera_id}", daemon=True)
-        thread.start()
         self._flash_threads[camera_id] = thread
+        thread.start()
         return True
+
+    def flash_camera_pair(
+        self,
+        cam_a: str,
+        cam_b: str,
+        duration_sec: float = 4.0,
+        pulses: int = 4,
+        mode: str = "simultaneous",
+    ) -> dict[str, Any]:
+        """Flash a pair of cameras simultaneously or alternately to guide physical measurement."""
+        state_a = self.get_state(cam_a)
+        state_b = self.get_state(cam_b)
+        if not state_a or not state_b:
+            missing = [cid for cid, st in ((cam_a, state_a), (cam_b, state_b)) if not st]
+            return {
+                "ok": False,
+                "mode": mode,
+                "message": f"Unknown camera(s): {', '.join(missing)}",
+            }
+
+        if mode == "simultaneous":
+            ok_a = self.flash_camera_light(cam_a, duration_sec=duration_sec, pulses=pulses)
+            ok_b = self.flash_camera_light(cam_b, duration_sec=duration_sec, pulses=pulses)
+            return {
+                "ok": ok_a and ok_b,
+                "mode": mode,
+                "cam_a": {"camera_id": cam_a, "ok": ok_a, "backend": state_a.light.backend, "error": state_a.light.last_error},
+                "cam_b": {"camera_id": cam_b, "ok": ok_b, "backend": state_b.light.backend, "error": state_b.light.last_error},
+                "message": "OK" if (ok_a and ok_b) else "; ".join(
+                    err for err in (state_a.light.last_error, state_b.light.last_error) if err
+                ) or "Flash failed",
+            }
+
+        # Alternating mode: A ON / B OFF -> A OFF / B ON
+        self._cancel_active_flash(cam_a)
+        self._cancel_active_flash(cam_b)
+
+        pulses = max(1, int(pulses))
+        half_cycle = max(0.05 if self.mock_mode else 0.5, duration_sec / (pulses * 2))
+
+        ok_a, msg_a = self.set_lighting(cam_a, mode="Manual", brightness=100)
+        ok_b_off, msg_b = self.set_lighting(cam_b, mode="Off", brightness=0)
+        if not ok_a and not ok_b_off:
+            return {
+                "ok": False,
+                "mode": mode,
+                "cam_a": {"camera_id": cam_a, "ok": ok_a, "backend": state_a.light.backend, "error": msg_a},
+                "cam_b": {"camera_id": cam_b, "ok": ok_b_off, "backend": state_b.light.backend, "error": msg_b},
+                "message": f"{cam_a}: {msg_a}; {cam_b}: {msg_b}",
+            }
+
+        cancel_ev = threading.Event()
+        self._flash_cancels[cam_a] = cancel_ev
+        self._flash_cancels[cam_b] = cancel_ev
+        state_a.light.is_flashing = True
+        state_b.light.is_flashing = True
+
+        def _alt_worker() -> None:
+            try:
+                for i in range(pulses):
+                    if cancel_ev.is_set() or self._shutdown.is_set():
+                        break
+                    if i > 0:
+                        self.set_lighting(cam_b, mode="Off", brightness=0, restore_scheme=False)
+                        self.set_lighting(cam_a, mode="Manual", brightness=100, restore_scheme=False)
+                    if cancel_ev.wait(half_cycle):
+                        break
+                    self.set_lighting(cam_a, mode="Off", brightness=0, restore_scheme=False)
+                    self.set_lighting(cam_b, mode="Manual", brightness=100, restore_scheme=False)
+                    if cancel_ev.wait(half_cycle):
+                        break
+            finally:
+                self.set_lighting(cam_a, mode="Off", brightness=0, restore_scheme=True)
+                self.set_lighting(cam_b, mode="Off", brightness=0, restore_scheme=True)
+                state_a.light.is_flashing = False
+                state_b.light.is_flashing = False
+
+        thread = threading.Thread(target=_alt_worker, name=f"flash-pair-{cam_a}-{cam_b}", daemon=True)
+        self._flash_threads[cam_a] = thread
+        self._flash_threads[cam_b] = thread
+        thread.start()
+        return {
+            "ok": ok_a and ok_b_off,
+            "mode": mode,
+            "cam_a": {"camera_id": cam_a, "ok": ok_a, "backend": state_a.light.backend, "error": state_a.light.last_error},
+            "cam_b": {"camera_id": cam_b, "ok": ok_b_off, "backend": state_b.light.backend, "error": state_b.light.last_error},
+            "message": "OK" if (ok_a and ok_b_off) else (state_a.light.last_error or state_b.light.last_error or "Partial failure"),
+        }
 
     # ------------------------------------------------------------------
     # Batch Operations
@@ -527,8 +973,135 @@ class DahuaController:
         return results
 
     # ------------------------------------------------------------------
-    # Snapshot / Live Preview
+    # Snapshot / Live Preview (Pooled Sessions + Background Cache)
     # ------------------------------------------------------------------
+
+    def _fetch_live_snapshot(self, camera_id: str, subtype: int = 1) -> tuple[bytes | None, str | None]:
+        state = self.get_state(camera_id)
+        if not state:
+            return None, f"Unknown camera {camera_id}"
+        if not requests:
+            return None, "requests library not installed"
+
+        url = f"http://{state.ip}/cgi-bin/snapshot.cgi"
+        sess = self._get_snapshot_session(state.ip)
+        try:
+            resp = sess.get(
+                url,
+                params={"channel": 1, "subtype": subtype},
+                timeout=self.timeout,
+            )
+            if resp.status_code == 200 and resp.content.startswith(b"\xff\xd8"):
+                state.online = True
+                state.last_seen = time.time()
+                return resp.content, None
+            err = f"HTTP {resp.status_code}"
+            state.error = err
+            return None, err
+        except Exception as exc:
+            err = str(exc)
+            state.error = err
+            state.online = False
+            return None, err
+
+    def _update_snapshot_entry(self, camera_id: str, subtype: int = 1) -> SnapshotCacheEntry:
+        jpeg, err = self._fetch_live_snapshot(camera_id, subtype=subtype)
+        with self._snapshot_lock:
+            entry = self._snapshot_cache.setdefault(camera_id, SnapshotCacheEntry())
+            if jpeg is not None:
+                entry.jpeg = jpeg
+                entry.seq += 1
+                entry.captured_at = time.time()
+                entry.error = None
+                entry.consecutive_failures = 0
+                entry.stale = False
+            else:
+                entry.consecutive_failures += 1
+                entry.error = err
+                entry.stale = True
+            return entry
+
+    def _ensure_snapshot_poller(self, camera_id: str, subtype: int = 1) -> None:
+        with self._snapshot_lock:
+            existing = self._snapshot_pollers.get(camera_id)
+            if existing is not None and existing.is_alive():
+                return
+
+            def _poller() -> None:
+                while not self._shutdown.is_set():
+                    with self._snapshot_lock:
+                        entry = self._snapshot_cache.get(camera_id)
+                        if entry is None:
+                            return
+                        idle = time.monotonic() - entry.last_requested_at
+                        failures = entry.consecutive_failures
+                    if idle > self.snapshot_idle_timeout:
+                        return
+                    t0 = time.monotonic()
+                    self._update_snapshot_entry(camera_id, subtype=subtype)
+                    elapsed = time.monotonic() - t0
+                    backoff = min(3.0, self.snapshot_poll_interval * max(1, failures))
+                    wait_s = max(0.05, backoff - elapsed)
+                    if self._shutdown.wait(wait_s):
+                        return
+
+            th = threading.Thread(target=_poller, name=f"snap-{camera_id}", daemon=True)
+            self._snapshot_pollers[camera_id] = th
+            th.start()
+
+    def get_snapshot_cached(
+        self,
+        camera_id: str,
+        subtype: int = 1,
+    ) -> tuple[bytes | None, dict[str, Any]]:
+        """Return the latest cached JPEG and metadata without blocking on camera I/O."""
+        state = self.get_state(camera_id)
+        if not state:
+            jpeg = self._generate_mock_frame("unknown", "0.0.0.0")
+            return jpeg, {"seq": 0, "captured_at": time.time(), "stale": True, "error": "Unknown camera"}
+
+        if self.mock_mode:
+            jpeg = self._generate_mock_frame(
+                camera_id,
+                state.ip,
+                color=state.color,
+                exposure=state.exposure,
+                is_flashing=state.light.is_flashing,
+            )
+            with self._snapshot_lock:
+                entry = self._snapshot_cache.setdefault(camera_id, SnapshotCacheEntry())
+                entry.jpeg = jpeg
+                entry.seq += 1
+                entry.captured_at = time.time()
+                entry.stale = False
+                entry.error = None
+                return jpeg, {
+                    "seq": entry.seq,
+                    "captured_at": entry.captured_at,
+                    "stale": False,
+                    "error": None,
+                }
+
+        with self._snapshot_lock:
+            entry = self._snapshot_cache.setdefault(camera_id, SnapshotCacheEntry())
+            entry.last_requested_at = time.monotonic()
+            cold = entry.jpeg is None and entry.consecutive_failures == 0
+
+        if cold:
+            self._update_snapshot_entry(camera_id, subtype=subtype)
+
+        self._ensure_snapshot_poller(camera_id, subtype=subtype)
+
+        with self._snapshot_lock:
+            entry = self._snapshot_cache[camera_id]
+            age = (time.time() - entry.captured_at) if entry.captured_at > 0 else 999.0
+            is_stale = entry.stale or (entry.jpeg is not None and age > max(2.5, self.snapshot_poll_interval * 5))
+            return entry.jpeg, {
+                "seq": entry.seq,
+                "captured_at": entry.captured_at,
+                "stale": is_stale,
+                "error": entry.error,
+            }
 
     def get_snapshot(self, camera_id: str, subtype: int = 1) -> bytes:
         """Fetch low-res JPEG snapshot from camera or generate mock test card."""
@@ -537,22 +1110,9 @@ class DahuaController:
             return self._generate_mock_frame("unknown", "0.0.0.0")
 
         if not self.mock_mode and requests:
-            url = f"http://{state.ip}/cgi-bin/snapshot.cgi"
-            auth = HTTPDigestAuth(self.user, self.password)
-            try:
-                resp = requests.get(
-                    url,
-                    params={"channel": 1, "subtype": subtype},
-                    auth=auth,
-                    timeout=self.timeout,
-                )
-                if resp.status_code == 200 and resp.content.startswith(b"\xff\xd8"):
-                    state.online = True
-                    state.last_seen = time.time()
-                    return resp.content
-            except Exception as exc:
-                state.error = str(exc)
-                state.online = False
+            jpeg, _ = self._fetch_live_snapshot(camera_id, subtype=subtype)
+            if jpeg is not None:
+                return jpeg
 
         # Fallback to mock frame
         return self._generate_mock_frame(

@@ -59,7 +59,13 @@ def cmd_gui(args: argparse.Namespace) -> int:
     if not args.no_browser:
         webbrowser.open(url)
 
-    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+    uvicorn.run(
+        app,
+        host=args.host,
+        port=args.port,
+        log_level="info" if args.verbose else "warning",
+        access_log=args.verbose,
+    )
     return 0
 
 
@@ -181,9 +187,14 @@ def cmd_flash(args: argparse.Namespace) -> int:
     print(f"[FLASH] Flashing light on camera '{args.camera}' for {args.duration:.1f}s ({args.pulses} pulses)...")
     ok = manager.dahua.flash_camera_light(args.camera, duration_sec=args.duration, pulses=args.pulses)
     if ok:
-        print(f"[FLASH] Light pulsed on {args.camera}.")
+        manager.dahua.wait_for_flash(args.camera, timeout=args.duration + 5.0)
+        state = manager.dahua.get_state(args.camera)
+        backend = state.light.backend if state else "unknown"
+        print(f"[FLASH] Light pulsed on {args.camera} (backend: {backend}).")
         return 0
-    print(f"[ERROR] Failed to flash {args.camera}.", file=sys.stderr)
+    state = manager.dahua.get_state(args.camera)
+    err = (state.light.last_error if state else None) or "unknown error"
+    print(f"[ERROR] Failed to flash {args.camera}: {err}", file=sys.stderr)
     return 1
 
 
@@ -210,6 +221,84 @@ def cmd_extract(args: argparse.Namespace) -> int:
 
 
 # ----------------------------------------------------------------------
+# Subcommand: solve-scale
+# ----------------------------------------------------------------------
+
+def cmd_solve_scale(args: argparse.Namespace) -> int:
+    from .scale_calibration import RIG_SCALE_FILENAME, solve_scale, write_scale_solution
+
+    meas_path: Path | None = args.measurements
+    if meas_path is None:
+        # Auto-discover rig_scale_measurements.json next to cameras.yaml
+        cfg_dir = _find_default_config().parent
+        cand = cfg_dir / RIG_SCALE_FILENAME
+        if cand.exists():
+            meas_path = cand
+        else:
+            print(
+                f"[ERROR] No --measurements specified and {cand} not found.",
+                file=sys.stderr,
+            )
+            return 1
+
+    try:
+        sol = solve_scale(
+            measurements=meas_path.resolve(),
+            model_path=args.model.resolve(),
+            outlier_rel_thresh=args.outlier_thresh,
+        )
+    except Exception as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
+
+    fq = sol["fit_quality"]
+    est = sol["estimators"]
+    print("\n" + "=" * 86)
+    print("  REAL-WORLD SCALE CALIBRATION SOLUTION")
+    print("=" * 86)
+    print(f"  COLMAP model:     {sol['colmap_images_file']}")
+    print(f"  Measurements:     {sol['measurements_source']} (ref: {sol['reference_point']})")
+    print(f"  Scale factor:     {sol['meters_per_scene_unit']:.6f} m / scene_unit  ({sol['mm_per_scene_unit']:.3f} mm / unit)")
+    print(f"  Inverse scale:    {sol['scene_units_per_meter']:.4f} scene_units / m")
+    print(
+        f"  Estimators:       OLS(inliers)={est['inlier_ols_m_per_unit']:.6f} | "
+        f"Median={est['median_m_per_unit']:.6f} | RelStd={est['inlier_ratio_rel_std_pct']:.2f}%"
+    )
+    print(
+        f"  Fit quality:      {fq['n_inliers']}/{fq['n_pairs_matched']} inliers "
+        f"({fq['n_outliers']} outliers) | RMSE={fq['rmse_mm']:.1f} mm | "
+        f"MAE={fq['mae_mm']:.1f} mm | MeanRelErr={fq['mean_rel_error_pct']:.2f}%"
+    )
+    print("-" * 86)
+    print(f"  {'Pair':<14} {'Measured':>10} {'COLMAP':>10} {'Predicted':>10} {'Residual':>10} {'RelErr':>8}  {'Note'}")
+    print("-" * 86)
+    for row in sol["pairs"]:
+        flag = "OUTLIER" if row["is_outlier"] else "ok"
+        print(
+            f"  {row['cam_a']} <-> {row['cam_b']:<5} "
+            f"{row['measured_m']:>8.3f} m "
+            f"{row['colmap_dist']:>10.4f} "
+            f"{row['predicted_m']:>8.3f} m "
+            f"{row['residual_mm']:>+8.1f} mm "
+            f"{row['rel_error_pct']:>6.2f}%  {flag}"
+        )
+    print("=" * 86 + "\n")
+
+    out_path: Path | None = args.out
+    if out_path is None and args.save:
+        target_dir = args.model.resolve()
+        if target_dir.is_file():
+            target_dir = target_dir.parent
+        out_path = target_dir / "scene_scale.json"
+
+    if out_path is not None:
+        written = write_scale_solution(sol, out_path.resolve())
+        print(f"[SCALE] Wrote solution: {written}")
+
+    return 0
+
+
+# ----------------------------------------------------------------------
 # Main Argument Parser
 # ----------------------------------------------------------------------
 
@@ -229,6 +318,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_gui.add_argument("--port", "-p", type=int, default=8080, help="Web server port (default: 8080)")
     p_gui.add_argument("--mock", action="store_true", help="Run with simulated mock cameras")
     p_gui.add_argument("--no-browser", action="store_true", help="Do not automatically open browser")
+    p_gui.add_argument("--verbose", "-v", action="store_true", help="Enable per-request HTTP access logs")
     p_gui.set_defaults(func=cmd_gui)
 
     # record
@@ -276,6 +366,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_ext.add_argument("--fps", type=float, default=None, help="Target uniform FPS")
     p_ext.add_argument("--tolerance", type=float, default=None, help="Residual tolerance in seconds")
     p_ext.set_defaults(func=cmd_extract)
+
+    # solve-scale
+    p_scale = subparsers.add_parser(
+        "solve-scale",
+        help="Solve real-world metric scale (m / scene unit) from camera-pair measurements + COLMAP poses",
+    )
+    p_scale.add_argument(
+        "--model", "-m", type=Path, required=True,
+        help="Scene dir (with sparse_/ or sparse/0/), sparse dir, or direct path to images.bin / images.txt",
+    )
+    p_scale.add_argument(
+        "--measurements", "-d", type=Path, default=None,
+        help="Path to scale_measurements.json / rig_scale_measurements.json (defaults to rig file next to cameras.yaml)",
+    )
+    p_scale.add_argument(
+        "--outlier-thresh", type=float, default=0.10,
+        help="Relative deviation threshold from median scale to flag a pair as outlier (default: 0.10 = 10%%)",
+    )
+    p_scale.add_argument("--out", "-o", type=Path, default=None, help="Write JSON solution to this path")
+    p_scale.add_argument(
+        "--save", action="store_true",
+        help="Save scene_scale.json directly into the --model directory",
+    )
+    p_scale.set_defaults(func=cmd_solve_scale)
 
     return parser
 

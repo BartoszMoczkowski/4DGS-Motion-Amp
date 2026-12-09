@@ -53,6 +53,10 @@
         <span class="timer-label">REC</span>
         <span id="live-elapsed" class="timer-digits">00:00.0</span>
       </div>
+      <button class="btn btn-outline" onclick="toggleScalePanel()" id="btn-scale-cal" title="Measure physical distances between camera pairs for real-world 4DGS scale calibration">
+        <span class="btn-icon">📏</span> Scale
+        <span id="scale-progress-badge" class="badge badge-neutral" style="margin-left: 4px; font-size: 10px;">0/0</span>
+      </button>
       <button class="btn btn-outline" onclick="triggerProbeAll()" id="btn-probe-all" title="Probe all camera streams for RTSP and RTCP Sender Reports">
         <span class="btn-icon">🔍</span> Probe All
       </button>
@@ -156,6 +160,131 @@
           <div class="btn-group-tight">
             <button class="btn btn-sm btn-outline" onclick="batchToggleLights('Manual', 100)">💡 All Lights ON</button>
             <button class="btn btn-sm btn-outline" onclick="batchToggleLights('Off', 0)">🌑 All Lights OFF</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Guided Scale Calibration Workspace -->
+    <section class="master-panel scale-panel hidden" id="scale-calibration-panel">
+      <div class="panel-header">
+        <div class="panel-title">
+          <span class="panel-icon">📏</span>
+          <h2>Real-World Scale Calibration</h2>
+          <span class="panel-hint">Measure physical distances between instructed camera pairs so 4DGS reconstructions can be scaled to meters</span>
+        </div>
+        <div class="presets-group">
+          <label for="scale-ref-point">Ref Point:</label>
+          <select id="scale-ref-point" onchange="updateScaleReferencePoint(this.value)">
+            <option value="front_lens_center">Front lens center</option>
+            <option value="camera_body_center">Camera body center</option>
+            <option value="tripod_mount">Tripod mount</option>
+          </select>
+          <button class="btn btn-sm btn-outline" onclick="regenerateScalePairs()" title="Regenerate recommended pairs while keeping measured distances">
+            ↻ Regenerate Pairs
+          </button>
+          <a class="btn btn-sm btn-outline" href="/api/scale/export" download="rig_scale_measurements.json" title="Download rig_scale_measurements.json">
+            ⬇ Export JSON
+          </a>
+          <button class="btn btn-sm btn-outline" onclick="toggleScalePanel()" title="Collapse Scale Calibration panel">✕</button>
+        </div>
+      </div>
+
+      <div class="scale-workspace-grid">
+        <!-- Left: Active Pair Instruction & Entry -->
+        <div class="scale-active-card" id="scale-active-card">
+          <div class="scale-active-header">
+            <div>
+              <span class="badge badge-neutral" id="scale-step-badge">PAIR 1 OF 1</span>
+              <span class="scale-status-pill status-pending" id="scale-active-status">PENDING</span>
+            </div>
+            <div class="scale-nav-btns">
+              <button class="btn btn-sm btn-outline" onclick="stepScalePair(-1)">← Prev</button>
+              <button class="btn btn-sm btn-outline" onclick="stepScalePair(1)">Next →</button>
+            </div>
+          </div>
+
+          <div class="scale-instruction-title" id="scale-instruction-title">
+            Measure distance: <span class="cam-tag-a">CAM01</span> ↔ <span class="cam-tag-b">CAM02</span>
+          </div>
+          <div class="scale-instruction-sub" id="scale-instruction-sub">
+            Hold tape / laser meter between the front lens centers of both cameras.
+          </div>
+
+          <div class="scale-pair-previews">
+            <div class="scale-mini-preview target-a">
+              <img id="scale-preview-a" alt="Camera A preview">
+              <div class="scale-mini-label label-a" id="scale-label-a">A: CAM01</div>
+            </div>
+            <div class="scale-mini-preview target-b">
+              <img id="scale-preview-b" alt="Camera B preview">
+              <div class="scale-mini-label label-b" id="scale-label-b">B: CAM02</div>
+            </div>
+          </div>
+
+          <div class="scale-flash-bar">
+            <button class="btn btn-sm btn-primary" onclick="flashActiveScalePair('simultaneous')" title="Flash both cameras simultaneously">
+              ⚡ Flash Both
+            </button>
+            <button class="btn btn-sm btn-outline" onclick="flashActiveScalePair('alternating')" title="Alternate flashing Camera A then Camera B">
+              ⚡ Alternate A ↔ B
+            </button>
+            <button class="btn btn-sm btn-outline" id="btn-scale-flash-a" onclick="flashActiveScaleSingle('a')">
+              ⚡ Flash A
+            </button>
+            <button class="btn btn-sm btn-outline" id="btn-scale-flash-b" onclick="flashActiveScaleSingle('b')">
+              ⚡ Flash B
+            </button>
+          </div>
+
+          <form class="scale-entry-form" onsubmit="event.preventDefault(); saveScaleMeasurement(true);">
+            <div class="scale-input-row">
+              <label for="scale-distance-input">Distance:</label>
+              <input type="number" id="scale-distance-input" step="any" min="0.0001" placeholder="e.g. 1425" required>
+              <select id="scale-unit-select">
+                <option value="mm" selected>mm</option>
+                <option value="cm">cm</option>
+                <option value="m">m</option>
+              </select>
+              <button type="submit" class="btn btn-primary">✓ Save & Next</button>
+              <button type="button" class="btn btn-outline" onclick="skipScalePair()">Skip</button>
+            </div>
+            <div class="scale-note-row">
+              <input type="text" id="scale-note-input" placeholder="Optional note (e.g. laser meter, slight angle)">
+            </div>
+          </form>
+        </div>
+
+        <!-- Right: Pairs Checklist & Custom Pair Adder -->
+        <div class="scale-list-card">
+          <div class="scale-list-header">
+            <span class="control-box-title" style="margin:0;">Measurement Plan</span>
+            <span class="text-muted" id="scale-summary-text">0 / 0 measured</span>
+          </div>
+
+          <div class="scale-table-wrap">
+            <table class="diag-table scale-table">
+              <thead>
+                <tr>
+                  <th>Pair</th>
+                  <th>Baseline</th>
+                  <th>Measured</th>
+                  <th>Status</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="scale-pairs-tbody"></tbody>
+            </table>
+          </div>
+
+          <div class="scale-add-custom">
+            <select id="scale-add-cam-a"></select>
+            <span>↔</span>
+            <select id="scale-add-cam-b"></select>
+            <button class="btn btn-sm btn-outline" onclick="addCustomScalePair()">+ Add Pair</button>
+          </div>
+          <div class="scale-storage-hint" id="scale-storage-hint">
+            Saved at rig level (<code>rig_scale_measurements.json</code>) and auto-attached to every new recording.
           </div>
         </div>
       </div>

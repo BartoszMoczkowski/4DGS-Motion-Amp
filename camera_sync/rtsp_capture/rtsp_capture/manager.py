@@ -22,6 +22,21 @@ from .recorder import (
     _write_manifest,
     load_camera_config,
 )
+from .scale_calibration import (
+    RIG_SCALE_FILENAME,
+    UNIT_TO_METERS,
+    VALID_STATUSES,
+    CameraPairMeasurement,
+    ScaleCalibrationStore,
+    canonical_pair,
+    copy_scale_calibration_to_session,
+    generate_recommended_pairs,
+    load_scale_calibration,
+    save_scale_calibration,
+    summarize_scale_calibration,
+    to_meters,
+    _utc_now_iso,
+)
 from .sync_extract import extract_synced_frames
 
 
@@ -50,6 +65,8 @@ class CaptureManager:
         self.active_error: str | None = None
         self.auto_extract = False
         self.session_duration: float | None = None
+        self.scale_path: Path = self.config_path.parent / RIG_SCALE_FILENAME
+        self.scale_store: ScaleCalibrationStore | None = None
 
         self.reload_config()
 
@@ -84,6 +101,9 @@ class CaptureManager:
                         ip = parsed.hostname or "127.0.0.1"
                     if ip:
                         self.dahua.register_camera(cid, ip)
+
+            self.scale_path = self.config_path.parent / RIG_SCALE_FILENAME
+            self.scale_store = load_scale_calibration(self.scale_path, list(self.cameras.keys()))
 
     # ------------------------------------------------------------------
     # Telemetry & Status
@@ -147,6 +167,11 @@ class CaptureManager:
                     "output_dir": str(self.current_session.output_dir) if self.current_session else None,
                 } if self.current_session else None,
                 "cameras": dahua_states,
+                "scale_calibration": (
+                    summarize_scale_calibration(self.scale_store)
+                    if self.scale_store is not None
+                    else None
+                ),
                 "last_extract": self.last_extract_result,
                 "error": self.active_error,
             }
@@ -269,6 +294,14 @@ class CaptureManager:
 
             if session.wall_stop == 0.0:
                 session.wall_stop = time.time()
+            scale_dest, measured_count = copy_scale_calibration_to_session(
+                self.scale_path,
+                session.output_dir,
+                store=self.scale_store,
+            )
+            if scale_dest is not None:
+                session.scale_measurements_file = scale_dest.name
+                session.scale_measured_pairs = measured_count
             manifest_path = _write_manifest(session)
 
             out_dir = session.output_dir
@@ -363,3 +396,155 @@ class CaptureManager:
         finally:
             with self._lock:
                 self.state = "IDLE"
+
+    # ------------------------------------------------------------------
+    # Scale Calibration (Camera-Pair Physical Distances)
+    # ------------------------------------------------------------------
+
+    def _scale_payload(self) -> dict[str, Any]:
+        if self.scale_store is None:
+            self.scale_store = load_scale_calibration(self.scale_path, list(self.cameras.keys()))
+        payload = self.scale_store.to_dict()
+        payload["summary"] = summarize_scale_calibration(self.scale_store)
+        payload["rig_file"] = str(self.scale_path)
+        return payload
+
+    def get_scale_calibration(self) -> dict[str, Any]:
+        with self._lock:
+            return self._scale_payload()
+
+    def regenerate_scale_pairs(
+        self,
+        target_count: int | None = None,
+        preserve_measured: bool = True,
+    ) -> dict[str, Any]:
+        with self._lock:
+            if self.scale_store is None:
+                self.scale_store = load_scale_calibration(self.scale_path, list(self.cameras.keys()))
+            existing_measured = (
+                {
+                    p.pair_id: p
+                    for p in self.scale_store.pairs
+                    if p.status == "measured" and p.distance_m is not None
+                }
+                if preserve_measured
+                else {}
+            )
+            new_pairs = generate_recommended_pairs(
+                list(self.cameras.keys()),
+                target_count=target_count,
+                default_unit=self.scale_store.default_unit,
+            )
+            merged: list[CameraPairMeasurement] = []
+            seen: set[str] = set()
+            for p in new_pairs:
+                if p.pair_id in existing_measured:
+                    merged.append(existing_measured[p.pair_id])
+                else:
+                    merged.append(p)
+                seen.add(p.pair_id)
+            for pid, mp in existing_measured.items():
+                if pid not in seen:
+                    merged.append(mp)
+            self.scale_store.pairs = merged
+            save_scale_calibration(self.scale_path, self.scale_store)
+            return self._scale_payload()
+
+    def add_scale_pair(
+        self,
+        cam_a: str,
+        cam_b: str,
+        reason: str = "Custom pair",
+    ) -> dict[str, Any]:
+        with self._lock:
+            if cam_a not in self.cameras or cam_b not in self.cameras:
+                raise ValueError(f"Unknown camera in pair ({cam_a}, {cam_b})")
+            a, b, pid = canonical_pair(cam_a, cam_b)
+            if self.scale_store is None:
+                self.scale_store = load_scale_calibration(self.scale_path, list(self.cameras.keys()))
+            if not any(p.pair_id == pid for p in self.scale_store.pairs):
+                self.scale_store.pairs.append(
+                    CameraPairMeasurement(
+                        pair_id=pid,
+                        cam_a=a,
+                        cam_b=b,
+                        reason=reason or "Custom pair",
+                        unit=self.scale_store.default_unit,
+                    )
+                )
+                save_scale_calibration(self.scale_path, self.scale_store)
+            return self._scale_payload()
+
+    def delete_scale_pair(self, pair_id: str) -> dict[str, Any]:
+        with self._lock:
+            if self.scale_store is None:
+                self.scale_store = load_scale_calibration(self.scale_path, list(self.cameras.keys()))
+            before = len(self.scale_store.pairs)
+            self.scale_store.pairs = [p for p in self.scale_store.pairs if p.pair_id != pair_id]
+            if len(self.scale_store.pairs) == before:
+                raise KeyError(f"Pair {pair_id!r} not found")
+            save_scale_calibration(self.scale_path, self.scale_store)
+            return self._scale_payload()
+
+    def update_scale_measurement(
+        self,
+        pair_id: str,
+        value: float | None = None,
+        unit: str | None = None,
+        status: str | None = None,
+        notes: str | None = None,
+        reference_point: str | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            if self.scale_store is None:
+                self.scale_store = load_scale_calibration(self.scale_path, list(self.cameras.keys()))
+            target = next((p for p in self.scale_store.pairs if p.pair_id == pair_id), None)
+            if target is None:
+                raise KeyError(f"Pair {pair_id!r} not found")
+
+            if reference_point is not None and reference_point.strip():
+                self.scale_store.reference_point = reference_point.strip()
+
+            chosen_unit = unit or target.unit or self.scale_store.default_unit
+            if chosen_unit not in UNIT_TO_METERS:
+                raise ValueError(f"Unsupported unit {chosen_unit!r}")
+
+            if status is not None and status not in VALID_STATUSES:
+                raise ValueError(f"Unsupported status {status!r}")
+
+            if value is not None:
+                target.distance_m = to_meters(value, chosen_unit)
+                target.raw_value = float(value)
+                target.unit = chosen_unit
+                target.status = status or "measured"
+                target.measured_at = _utc_now_iso()
+                self.scale_store.default_unit = chosen_unit
+            elif status is not None:
+                target.status = status
+                if status in ("pending", "skipped"):
+                    target.distance_m = None
+                    target.raw_value = None
+                    target.measured_at = None
+
+            if notes is not None:
+                target.notes = notes
+
+            save_scale_calibration(self.scale_path, self.scale_store)
+            return self._scale_payload()
+
+    def update_scale_settings(
+        self,
+        reference_point: str | None = None,
+        default_unit: str | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            if self.scale_store is None:
+                self.scale_store = load_scale_calibration(self.scale_path, list(self.cameras.keys()))
+            if reference_point is not None and reference_point.strip():
+                self.scale_store.reference_point = reference_point.strip()
+            if default_unit is not None:
+                if default_unit not in UNIT_TO_METERS:
+                    raise ValueError(f"Unsupported unit {default_unit!r}")
+                self.scale_store.default_unit = default_unit
+            save_scale_calibration(self.scale_path, self.scale_store)
+            return self._scale_payload()
