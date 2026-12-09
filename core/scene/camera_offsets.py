@@ -118,6 +118,7 @@ class CameraOffsets(nn.Module):
         offset_prior_sigma_s: float = 0.005,
         lambda_offset_prior: float = 0.01,
         offsets_file_sha256: Optional[str] = None,
+        base_frame_times_s: Optional[Dict[str, List[float]]] = None,
     ):
         super().__init__()
         if not cam_names:
@@ -160,6 +161,21 @@ class CameraOffsets(nn.Module):
         self.delta_offsets = nn.Parameter(torch.zeros(len(self.cam_names), dtype=torch.float32))
         self.delta_offsets.register_hook(self._zero_anchor_grad)
 
+        self.has_frame_times = False
+        if base_frame_times_s:
+            max_frames = max((len(v) for v in base_frame_times_s.values()), default=0)
+            if max_frames > 0:
+                frame_tbl = torch.zeros((len(self.cam_names), max_frames), dtype=torch.float32)
+                for idx, name in enumerate(self.cam_names):
+                    if name in base_frame_times_s and len(base_frame_times_s[name]) == max_frames:
+                        frame_tbl[idx] = torch.tensor(base_frame_times_s[name], dtype=torch.float32)
+                    else:
+                        drift = float(self.drift_dict.get(name, 0.0))
+                        idx_arr = torch.arange(max_frames, dtype=torch.float32)
+                        frame_tbl[idx] = (1.0 + drift) * (idx_arr / self.fps) + base[idx]
+                self.register_buffer("base_frame_times", frame_tbl)
+                self.has_frame_times = True
+
     def _zero_anchor_grad(self, grad: torch.Tensor) -> torch.Tensor:
         """Backward hook ensuring the reference camera gradient is identically zero."""
         return grad * self.anchor_mask
@@ -193,13 +209,27 @@ class CameraOffsets(nn.Module):
 
     def get_physical_time(self, cam_name_or_idx: Union[str, int], frame_idx: int) -> torch.Tensor:
         """Compute continuous differentiable physical timestamp `t_phys` in seconds."""
-        _, cam_name = self._resolve_idx_and_name(cam_name_or_idx)
+        idx, cam_name = self._resolve_idx_and_name(cam_name_or_idx)
+        if self.has_frame_times and 0 <= int(frame_idx) < self.base_frame_times.shape[1]:
+            base_t = self.base_frame_times[idx, int(frame_idx)]
+            masked_delta = self.get_masked_delta()
+            if idx == self.anchor_idx:
+                return base_t + masked_delta[idx] * self.anchor_mask[idx]
+            if self.max_clamp_s is not None and self.max_clamp_s > 0.0:
+                eff_offset = torch.clamp(
+                    self.base_offsets[idx] + masked_delta[idx], -self.max_clamp_s, self.max_clamp_s
+                )
+                return base_t + (eff_offset - self.base_offsets[idx])
+            return base_t + masked_delta[idx]
         offset = self.get_offset(cam_name_or_idx)
         drift = self.drift_dict.get(cam_name, 0.0)
         return compute_physical_time(frame_idx, offset, self.fps, drift_s_per_s=drift)
 
     def get_normalized_time(self, cam_name_or_idx: Union[str, int], frame_idx: int) -> torch.Tensor:
         """Compute continuous differentiable normalized timestamp `t_norm`."""
+        if self.has_frame_times and 0 <= int(frame_idx) < self.base_frame_times.shape[1]:
+            t_phys = self.get_physical_time(cam_name_or_idx, frame_idx)
+            return physical_to_normalized_time(t_phys, self.fps, self.image_length)
         _, cam_name = self._resolve_idx_and_name(cam_name_or_idx)
         offset = self.get_offset(cam_name_or_idx)
         drift = self.drift_dict.get(cam_name, 0.0)

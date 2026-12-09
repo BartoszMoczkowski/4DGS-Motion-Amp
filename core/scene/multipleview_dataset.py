@@ -2,6 +2,7 @@ import hashlib
 import json
 import math
 import os
+import warnings
 import numpy as np
 from torch.utils.data import Dataset
 from PIL import Image
@@ -9,9 +10,67 @@ from utils.graphics_utils import focal2fov
 from scene.colmap_loader import qvec2rotmat
 from scene.dataset_readers import CameraInfo
 from scene.neural_3D_dataset_NDC import get_orbit
-from scene.camera_offsets import compute_normalized_time, compute_physical_time
+from scene.camera_offsets import (
+    compute_normalized_time,
+    compute_physical_time,
+    physical_to_normalized_time,
+)
 import torch
 from torchvision import transforms as T
+
+
+_TWO_FOCAL_MODELS = {
+    "PINHOLE",
+    "OPENCV",
+    "OPENCV_FISHEYE",
+    "FULL_OPENCV",
+    "FOV",
+    "THIN_PRISM_FISHEYE",
+}
+
+_DISTORTION_START_IDX = {
+    "SIMPLE_RADIAL": 3,
+    "RADIAL": 3,
+    "SIMPLE_RADIAL_FISHEYE": 3,
+    "RADIAL_FISHEYE": 3,
+    "OPENCV": 4,
+    "OPENCV_FISHEYE": 4,
+    "FULL_OPENCV": 4,
+    "THIN_PRISM_FISHEYE": 4,
+}
+
+
+def _extract_focal_xy(intr) -> tuple[float, float]:
+    model = str(getattr(intr, "model", "")).upper()
+    params = getattr(intr, "params", [0.0])
+    fx = float(params[0])
+    if model in _TWO_FOCAL_MODELS and len(params) >= 2:
+        fy = float(params[1])
+    else:
+        fy = fx
+    return fx, fy
+
+
+def _check_intrinsics_distortion(cam_intrinsics: dict) -> None:
+    distorted = []
+    for cid, intr in cam_intrinsics.items():
+        model = str(getattr(intr, "model", "")).upper()
+        start_idx = _DISTORTION_START_IDX.get(model)
+        if start_idx is None:
+            continue
+        params = list(getattr(intr, "params", []))
+        coeffs = [float(v) for v in params[start_idx:]]
+        if any(abs(k) > 1e-6 for k in coeffs):
+            distorted.append((cid, model, coeffs))
+    if distorted:
+        summary = ", ".join(f"cam_id={cid} {m} coeffs={c}" for cid, m, c in distorted)
+        warnings.warn(
+            f"[multipleview_dataset] Nonzero COLMAP lens distortion detected ({summary}). "
+            "The pinhole 3DGS rasterizer ignores distortion coefficients; undistort the scene "
+            "to PINHOLE before training.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
 
 
 class multipleview_dataset(Dataset):
@@ -24,16 +83,22 @@ class multipleview_dataset(Dataset):
         use_camera_offsets=True,
         offsets_file=None,
         strict_camera_offsets=False,
+        holdout_cameras=None,
     ):
-        self.focal = [cam_intrinsics[1].params[0], cam_intrinsics[1].params[0]]
-        height = cam_intrinsics[1].height
-        width = cam_intrinsics[1].width
-        self.FovY = focal2fov(self.focal[0], height)
-        self.FovX = focal2fov(self.focal[0], width)
+        _check_intrinsics_distortion(cam_intrinsics)
+        first_intr = cam_intrinsics[1] if 1 in cam_intrinsics else next(iter(cam_intrinsics.values()))
+        fx0, fy0 = _extract_focal_xy(first_intr)
+        self.cam_intrinsics = cam_intrinsics
+        self.focal = [fx0, fy0]
+        height = first_intr.height
+        width = first_intr.width
+        self.FovY = focal2fov(fy0, height)
+        self.FovX = focal2fov(fx0, width)
         self.transform = T.ToTensor()
         self.use_camera_offsets = use_camera_offsets
         self.offsets_file = offsets_file
         self.strict_camera_offsets = bool(strict_camera_offsets)
+        self.holdout_cameras = {str(c).strip() for c in (holdout_cameras or []) if str(c).strip()}
         self._load_timing_and_offsets(cam_folder, cam_extrinsics=cam_extrinsics)
         self.image_paths, self.image_poses, self.image_times, self.image_cam_names = (
             self.load_images_path(cam_folder, cam_extrinsics, cam_intrinsics, split)
@@ -66,8 +131,11 @@ class multipleview_dataset(Dataset):
         """
         self.fps = 20.0
         self.offsets_s = {}
+        self._base_offsets_s = {}
         self.drift_s_per_s = {}
+        self.frame_times_s = {}
         self.has_offsets = False
+        self.has_frame_times = False
         self.offsets_file_loaded = None
         self.offsets_file_sha256 = None
         self.reference_camera = "cam01"
@@ -237,8 +305,54 @@ class multipleview_dataset(Dataset):
         for cam, fval in parsed_offsets.items():
             self.offsets_s[cam] = fval - ref_offset
         self.offsets_s[self.reference_camera] = 0.0
+        self._base_offsets_s = dict(self.offsets_s)
         for cam, dval in parsed_drift.items():
             self.drift_s_per_s[cam] = dval
+
+        raw_frame_times = data.get("frame_times_s", None)
+        if raw_frame_times is not None:
+            if not isinstance(raw_frame_times, dict) or not raw_frame_times:
+                raise ValueError(
+                    f"[multipleview_dataset] frame_times_s must be a non-empty dict in {target_file}"
+                )
+            if self.reference_camera not in raw_frame_times:
+                raise ValueError(
+                    f"[multipleview_dataset] Reference camera {self.reference_camera!r} missing from frame_times_s in {target_file}"
+                )
+            if cam_extrinsics:
+                expected_cams = [
+                    self._extract_cam_name(cam_extrinsics[k]) for k in cam_extrinsics
+                ]
+                missing_ft = [c for c in expected_cams if c not in raw_frame_times]
+                if missing_ft:
+                    raise ValueError(
+                        f"[multipleview_dataset] Timing file {target_file} frame_times_s missing cameras: {missing_ft}"
+                    )
+            parsed_ft = {}
+            for cam, vals in raw_frame_times.items():
+                if not isinstance(vals, (list, tuple)) or not vals:
+                    raise ValueError(
+                        f"[multipleview_dataset] frame_times_s[{cam!r}] must be a non-empty list in {target_file}"
+                    )
+                cam_floats = []
+                for idx_v, val in enumerate(vals):
+                    try:
+                        fv = float(val)
+                    except (TypeError, ValueError) as e:
+                        raise ValueError(
+                            f"[multipleview_dataset] Non-numeric frame_times_s[{cam!r}][{idx_v}] in {target_file}: {val!r}"
+                        ) from e
+                    if not math.isfinite(fv):
+                        raise ValueError(
+                            f"[multipleview_dataset] Non-finite frame_times_s[{cam!r}][{idx_v}] in {target_file}: {fv}"
+                        )
+                    cam_floats.append(fv)
+                parsed_ft[cam] = cam_floats
+            t0 = parsed_ft[self.reference_camera][0]
+            for cam, cam_floats in parsed_ft.items():
+                self.frame_times_s[cam] = [v - t0 for v in cam_floats]
+            self.frame_times_s[self.reference_camera][0] = 0.0
+            self.has_frame_times = True
 
         self.offsets_file_loaded = target_file
         self.has_offsets = True
@@ -296,6 +410,7 @@ class multipleview_dataset(Dataset):
         image_cam_names = []
         image_physical_times = []
         image_frame_indices = []
+        image_focals = []
 
         for idx, key in enumerate(cam_extrinsics):
             extr = cam_extrinsics[key]
@@ -303,7 +418,16 @@ class multipleview_dataset(Dataset):
             T = np.array(extr.tvec)
 
             cam_name = self._extract_cam_name(extr)
+            if split == "train" and cam_name in self.holdout_cameras:
+                print(f"[multipleview_dataset] Holding out {cam_name} from train split")
+                continue
             images_folder = os.path.join(cam_folder, cam_name)
+
+            cam_id = getattr(extr, "camera_id", None)
+            if cam_id is not None and cam_id in cam_intrinsics:
+                cam_focal = _extract_focal_xy(cam_intrinsics[cam_id])
+            else:
+                cam_focal = (self.focal[0], self.focal[1])
 
             delta_k = self.offsets_s.get(cam_name, 0.0) if self.has_offsets else 0.0
             drift_k = self.drift_s_per_s.get(cam_name, 0.0) if self.has_offsets else 0.0
@@ -328,13 +452,23 @@ class multipleview_dataset(Dataset):
                 image_paths.append(image_path)
                 image_poses.append((R, T))
                 image_cam_names.append(cam_name)
+                image_focals.append(cam_focal)
 
-                t_phys = compute_physical_time(
-                    i, delta_k, self.fps, drift_s_per_s=drift_k
-                )
-                t_norm = compute_normalized_time(
-                    i, delta_k, self.fps, image_length, drift_s_per_s=drift_k
-                )
+                if self.has_offsets and self.has_frame_times and cam_name in self.frame_times_s:
+                    if i >= len(self.frame_times_s[cam_name]):
+                        raise ValueError(
+                            f"[multipleview_dataset] frame_times_s[{cam_name!r}] length "
+                            f"{len(self.frame_times_s[cam_name])} < frame index {i}"
+                        )
+                    t_phys = float(self.frame_times_s[cam_name][i])
+                    t_norm = float(physical_to_normalized_time(t_phys, self.fps, image_length))
+                else:
+                    t_phys = compute_physical_time(
+                        i, delta_k, self.fps, drift_s_per_s=drift_k
+                    )
+                    t_norm = compute_normalized_time(
+                        i, delta_k, self.fps, image_length, drift_s_per_s=drift_k
+                    )
 
                 image_physical_times.append(float(t_phys))
                 image_times.append(float(t_norm))
@@ -342,6 +476,7 @@ class multipleview_dataset(Dataset):
 
         self.image_physical_times = image_physical_times
         self.image_frame_indices = image_frame_indices
+        self.image_focals = image_focals
         self.cam_names = list(dict.fromkeys(image_cam_names))
         return image_paths, image_poses, image_times, image_cam_names
 
@@ -363,14 +498,32 @@ class multipleview_dataset(Dataset):
             frame_i = self.image_frame_indices[idx]
             delta_k = self.offsets_s.get(cam_name, 0.0)
             drift_k = self.drift_s_per_s.get(cam_name, 0.0)
-            self.image_physical_times[idx] = float(
-                compute_physical_time(frame_i, delta_k, self.fps, drift_s_per_s=drift_k)
-            )
-            self.image_times[idx] = float(
-                compute_normalized_time(
-                    frame_i, delta_k, self.fps, self.image_length, drift_s_per_s=drift_k
+            if (
+                self.has_frame_times
+                and cam_name in self.frame_times_s
+                and frame_i < len(self.frame_times_s[cam_name])
+            ):
+                base_off = self._base_offsets_s.get(cam_name, 0.0)
+                t_phys = float(self.frame_times_s[cam_name][frame_i]) + (delta_k - base_off)
+                t_norm = float(
+                    physical_to_normalized_time(t_phys, self.fps, self.image_length)
                 )
-            )
+            else:
+                t_phys = float(
+                    compute_physical_time(frame_i, delta_k, self.fps, drift_s_per_s=drift_k)
+                )
+                t_norm = float(
+                    compute_normalized_time(
+                        frame_i, delta_k, self.fps, self.image_length, drift_s_per_s=drift_k
+                    )
+                )
+            self.image_physical_times[idx] = t_phys
+            self.image_times[idx] = t_norm
+
+    def get_focal(self, index):
+        if hasattr(self, "image_focals") and index < len(self.image_focals):
+            return self.image_focals[index]
+        return (self.focal[0], self.focal[1] if len(self.focal) > 1 else self.focal[0])
 
     def get_physical_time(self, index):
         if hasattr(self, "image_physical_times") and index < len(

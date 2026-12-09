@@ -129,9 +129,37 @@ def dispatch_deformation(
             opacity_final = opacity
             shs_final = shs
         else:
-            means3D_hex, scales_hex, rotations_hex, opacity_hex, shs_hex = pc._deformation(
-                means3D, scales, rotations, opacity, shs, time
-            )
+            deform_bbox = getattr(pc, "_deform_roi_bbox", None)
+            if deform_bbox is None:
+                means3D_hex, scales_hex, rotations_hex, opacity_hex, shs_hex = pc._deformation(
+                    means3D, scales, rotations, opacity, shs, time
+                )
+            else:
+                b = deform_bbox
+                in_roi = (
+                    (means3D[:, 0] >= b[0]) & (means3D[:, 0] <= b[3])
+                    & (means3D[:, 1] >= b[1]) & (means3D[:, 1] <= b[4])
+                    & (means3D[:, 2] >= b[2]) & (means3D[:, 2] <= b[5])
+                )
+                means3D_hex = means3D.clone()
+                scales_hex = scales.clone()
+                rotations_hex = rotations.clone()
+                opacity_hex = opacity.clone()
+                shs_hex = shs.clone()
+                if in_roi.any():
+                    m_def, s_def, r_def, o_def, sh_def = pc._deformation(
+                        means3D[in_roi],
+                        scales[in_roi],
+                        rotations[in_roi],
+                        opacity[in_roi],
+                        shs[in_roi],
+                        time[in_roi],
+                    )
+                    means3D_hex[in_roi] = m_def
+                    scales_hex[in_roi] = s_def
+                    rotations_hex[in_roi] = r_def
+                    opacity_hex[in_roi] = o_def
+                    shs_hex[in_roi] = sh_def
             h_residual = means3D_hex - means3D
             means3D_final = means3D_hex
             scales_final = scales_hex

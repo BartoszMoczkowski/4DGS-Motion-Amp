@@ -400,3 +400,70 @@ def test_config_models_and_bridge_generation():
     bridge_src = render_bridge_source(cfg.model_dump())
     assert "'use_camera_offsets': True" in bridge_src
     assert "'use_camera_offsets': False" in bridge_src
+
+
+def test_frame_times_s_handles_dropped_frame_gap_and_idempotent_apply(tmp_path):
+    """Verify exact per-frame frame_times_s preserves non-uniform gaps and idempotent offset updates."""
+    scene_dir, extrinsics, intrinsics = _build_mock_multicam_scene(tmp_path, num_cams=2, num_frames=4)
+    offsets_payload = {
+        "fps": 20.0,
+        "offsets_s": {"cam01": 0.0, "cam02": 0.010},
+        "frame_times_s": {
+            "cam01": [0.0, 0.05, 0.15, 0.20],  # 100 ms gap at frame 2
+            "cam02": [0.010, 0.060, 0.135, 0.210],
+        },
+    }
+    (scene_dir / "offsets.json").write_text(json.dumps(offsets_payload), encoding="utf-8")
+
+    mv_ds = multipleview_dataset(
+        cam_extrinsics=extrinsics,
+        cam_intrinsics=intrinsics,
+        cam_folder=str(scene_dir),
+        split="train",
+    )
+    assert mv_ds.has_frame_times is True
+    assert pytest.approx(mv_ds.image_physical_times[:4], rel=1e-6) == [0.0, 0.05, 0.15, 0.20]
+    assert pytest.approx(mv_ds.image_physical_times[4:8], rel=1e-6) == [0.010, 0.060, 0.135, 0.210]
+    assert pytest.approx(mv_ds.image_times[2], rel=1e-6) == 0.15 * 20.0 / 4.0
+
+    # Applying offsets twice with the same dict must remain idempotent
+    mv_ds.apply_offsets_dict({"cam01": 0.0, "cam02": 0.020})
+    mv_ds.apply_offsets_dict({"cam01": 0.0, "cam02": 0.020})
+    assert pytest.approx(mv_ds.image_physical_times[4:8], rel=1e-6) == [0.020, 0.070, 0.145, 0.220]
+
+
+def test_per_camera_fx_fy_and_distortion_warning(tmp_path):
+    """Verify per-camera (fx, fy) wiring and runtime warning on nonzero distortion."""
+    scene_dir, extrinsics, _ = _build_mock_multicam_scene(tmp_path, num_cams=2, num_frames=2)
+
+    class ModelIntrinsic:
+        def __init__(self, model, params, width=50, height=40):
+            self.model = model
+            self.params = params
+            self.width = width
+            self.height = height
+
+    extrinsics[1].camera_id = 1
+    extrinsics[2].camera_id = 2
+    intrinsics = {
+        1: ModelIntrinsic("PINHOLE", [500.0, 300.0, 25.0, 20.0]),
+        2: ModelIntrinsic("SIMPLE_RADIAL", [600.0, 25.0, 20.0, -0.2]),
+    }
+
+    with pytest.warns(RuntimeWarning, match="Nonzero COLMAP lens distortion"):
+        mv_ds = multipleview_dataset(
+            cam_extrinsics=extrinsics,
+            cam_intrinsics=intrinsics,
+            cam_folder=str(scene_dir),
+            split="train",
+        )
+
+    four_ds = FourDGSdataset(mv_ds, args=None, dataset_type="MultipleView")
+    c1 = four_ds[0]
+    c2 = four_ds[2]
+    assert abs(c1.FoVx - c1.FoVy) > 0.01
+    assert abs(c1.FoVx - c2.FoVx) > 0.01
+    assert pytest.approx(mv_ds.get_focal(0), rel=1e-6) == (500.0, 300.0)
+    assert pytest.approx(mv_ds.get_focal(2), rel=1e-6) == (600.0, 600.0)
+    assert c2.FoVx > 0.0
+

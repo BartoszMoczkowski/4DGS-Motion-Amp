@@ -75,6 +75,10 @@ class ModelParams(ParamGroup):
         self.learnable_camera_offsets = False
         self.use_roi_voxels = False
         self.use_fourier_rigid_head = False
+        self.aabb_percentile = 0.0
+        self.deform_roi_only = False
+        self.deform_roi_bbox = None
+        self.holdout_cameras = []
         super().__init__(parser, "Loading Parameters", sentinel)
 
     def extract(self, args):
@@ -155,6 +159,9 @@ class OptimizationParams(ParamGroup):
         self.percent_dense = 0.01
         self.lambda_dssim = 0
         self.lambda_lpips = 0
+        self.filter_loss_arm = ""
+        self.lambda_filter = 0.0
+        self.filter_loss_fine_only = True
         self.weight_constraint_init= 1
         self.weight_constraint_after = 0.2
         self.weight_decay_iteration = 5000
@@ -167,6 +174,8 @@ class OptimizationParams(ParamGroup):
         self.densify_grad_threshold_after = 0.0002
         self.pruning_from_iter = 500
         self.pruning_interval = 100
+        self.prune_min_points = 0
+        self.prune_big_points_after_iter = -1
         self.max_points = 360000
         self.opacity_threshold_coarse = 0.005
         self.opacity_threshold_fine_init = 0.005

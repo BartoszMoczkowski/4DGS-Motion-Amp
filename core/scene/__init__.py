@@ -12,6 +12,7 @@
 import os
 import random
 import json
+import numpy as np
 from utils.system_utils import searchForMaxIteration
 from scene.dataset_readers import sceneLoadTypeCallbacks
 from scene.gaussian_model import GaussianModel
@@ -62,12 +63,14 @@ class Scene:
             use_offsets = getattr(args, "use_camera_offsets", True)
             offsets_file = getattr(args, "offsets_file", None) or None
             strict_offsets = getattr(args, "strict_camera_offsets", False)
+            holdout_cameras = getattr(args, "holdout_cameras", None) or []
             try:
                 scene_info = sceneLoadTypeCallbacks["MultipleView"](
                     args.source_path,
                     use_camera_offsets=use_offsets,
                     offsets_file=offsets_file,
                     strict_camera_offsets=strict_offsets,
+                    holdout_cameras=holdout_cameras,
                 )
             except TypeError:
                 scene_info = sceneLoadTypeCallbacks["MultipleView"](
@@ -88,8 +91,30 @@ class Scene:
         self.video_camera = FourDGSdataset(scene_info.video_cameras, args, dataset_type)
 
         # self.video_camera = cameraList_from_camInfos(scene_info.video_cameras,-1,args)
-        xyz_max = scene_info.point_cloud.points.max(axis=0)
-        xyz_min = scene_info.point_cloud.points.min(axis=0)
+        pts_arr = np.asarray(scene_info.point_cloud.points)
+        aabb_pct = float(getattr(args, "aabb_percentile", 0.0) or 0.0)
+        if 0.0 < aabb_pct < 50.0 and len(pts_arr) >= 16:
+            lo = np.percentile(pts_arr, aabb_pct, axis=0)
+            hi = np.percentile(pts_arr, 100.0 - aabb_pct, axis=0)
+            pad = np.maximum((hi - lo) * 0.15, 1e-3)
+            xyz_min = (lo - pad).astype(pts_arr.dtype)
+            xyz_max = (hi + pad).astype(pts_arr.dtype)
+        else:
+            xyz_max = pts_arr.max(axis=0)
+            xyz_min = pts_arr.min(axis=0)
+        if getattr(args, "deform_roi_only", False):
+            raw_bbox = getattr(args, "deform_roi_bbox", None)
+            if raw_bbox is None or len(raw_bbox) != 6:
+                raise ValueError(
+                    f"deform_roi_only requires a 6-element deform_roi_bbox [xmin,ymin,zmin,xmax,ymax,zmax], got {raw_bbox!r}"
+                )
+            b = tuple(float(v) for v in raw_bbox)
+            if not (b[0] < b[3] and b[1] < b[4] and b[2] < b[5]):
+                raise ValueError(f"Invalid deform_roi_bbox bounds (min must be < max): {b!r}")
+            xyz_min = np.array(b[:3], dtype=pts_arr.dtype)
+            xyz_max = np.array(b[3:], dtype=pts_arr.dtype)
+            self.gaussians._deform_roi_bbox = b
+            print(f"[H1] Focused HexPlane AABB and fine-stage deformation to deform_roi_bbox={b}")
         if args.add_points:
             print("add points.")
             # breakpoint()

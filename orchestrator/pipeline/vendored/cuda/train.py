@@ -538,6 +538,15 @@ def scene_reconstruction(
         if opt.lambda_dssim != 0:
             ssim_loss = ssim(image_tensor, gt_image_tensor)
             loss += opt.lambda_dssim * (1.0 - ssim_loss)
+        if getattr(opt, "lambda_filter", 0.0) > 0.0 and getattr(opt, "filter_loss_arm", ""):
+            if stage == "fine" or not getattr(opt, "filter_loss_fine_only", True):
+                from utils.filter_loss import compute_filter_loss
+                filter_loss = compute_filter_loss(
+                    image_tensor,
+                    gt_image_tensor[:, :3, :, :],
+                    arm=opt.filter_loss_arm,
+                )
+                loss += opt.lambda_filter * filter_loss
         # if opt.lambda_lpips !=0:
         #     lpipsloss = lpips_loss(image_tensor,gt_image_tensor,lpips_model)
         #     loss += opt.lambda_lpips * lpipsloss
@@ -742,15 +751,17 @@ def scene_reconstruction(
                         )
                         / (opt.densify_until_iter)
                     )
+                prune_big_after = getattr(opt, "prune_big_points_after_iter", -1)
+                big_enabled = (prune_big_after >= 0 and iteration > prune_big_after) or (
+                    iteration > opt.opacity_reset_interval
+                )
+                size_threshold = 20 if big_enabled else None
+
                 if (
                     iteration > opt.densify_from_iter
                     and iteration % opt.densification_interval == 0
                     and gaussians.get_xyz.shape[0] < getattr(opt, 'max_points', 360000)
                 ):
-                    size_threshold = (
-                        20 if iteration > opt.opacity_reset_interval else None
-                    )
-
                     gaussians.densify(
                         densify_threshold,
                         opacity_threshold,
@@ -765,12 +776,8 @@ def scene_reconstruction(
                 if (
                     iteration > opt.pruning_from_iter
                     and iteration % opt.pruning_interval == 0
-                    and gaussians.get_xyz.shape[0] > 200000
+                    and gaussians.get_xyz.shape[0] > getattr(opt, "prune_min_points", 0)
                 ):
-                    size_threshold = (
-                        20 if iteration > opt.opacity_reset_interval else None
-                    )
-
                     gaussians.prune(
                         densify_threshold,
                         opacity_threshold,
@@ -906,6 +913,7 @@ def training(
         img_len = 60
         ref_cam = "cam01"
         offsets_sha256 = None
+        base_frame_times = None
         if hasattr(scene, "train_camera") and scene.train_camera is not None:
             cam_names = scene.train_camera.get_camera_names()
             init_offsets = scene.train_camera.offsets_s
@@ -914,6 +922,8 @@ def training(
             img_len = getattr(scene.train_camera.dataset, "image_length", 60)
             ref_cam = getattr(scene.train_camera.dataset, "reference_camera", "cam01")
             offsets_sha256 = getattr(scene.train_camera, "offsets_file_sha256", None)
+            if getattr(scene.train_camera, "has_frame_times", False):
+                base_frame_times = scene.train_camera.frame_times_s
         if not cam_names and hasattr(dataset, "source_path"):
             offsets_path = os.path.join(dataset.source_path, "offsets.json")
             if os.path.exists(offsets_path):
@@ -923,6 +933,8 @@ def training(
                 cam_names = list(init_offsets.keys())
                 fps = float(off_data.get("fps", 20.0))
                 ref_cam = str(off_data.get("reference_camera", "cam01"))
+                if isinstance(off_data.get("frame_times_s"), dict):
+                    base_frame_times = off_data["frame_times_s"]
         if not cam_names:
             cam_names = [f"cam{i:02d}" for i in range(1, 11)]
 
@@ -937,6 +949,7 @@ def training(
             offset_prior_sigma_s=getattr(opt, "offset_prior_sigma_s", 0.005),
             lambda_offset_prior=getattr(opt, "lambda_offset_prior", 0.01),
             offsets_file_sha256=offsets_sha256,
+            base_frame_times_s=base_frame_times,
         ).cuda()
         offsets_optimizer = torch.optim.Adam(
             camera_offsets_module.parameters(),
@@ -1387,8 +1400,10 @@ if __name__ == "__main__":
     parser.add_argument("--start_checkpoint", type=str, default=None)
     parser.add_argument("--expname", type=str, default="")
     parser.add_argument("--configs", type=str, default="")
+    parser.add_argument("--seed", type=int, default=6666)
 
     args = parser.parse_args(sys.argv[1:])
+    setup_seed(int(args.seed))
     if args.configs:
         import mmcv
 

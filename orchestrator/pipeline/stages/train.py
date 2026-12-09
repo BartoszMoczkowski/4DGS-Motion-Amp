@@ -147,6 +147,7 @@ class TrainStage(Stage):
             *bool_flag("quiet", cfg.get("quiet", False)),
             *list_flag("checkpoint_iterations", cfg.get("checkpoint_iterations")),
             *opt_flag("start_checkpoint", cfg.get("start_checkpoint")),
+            *flag("seed", cfg.get("seed", 6666)),
         ]
 
         run_cuda_script(ctx, "train", args, log_name="train")

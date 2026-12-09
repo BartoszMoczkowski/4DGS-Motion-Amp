@@ -29,8 +29,14 @@ class FourDGSdataset(Dataset):
                     image, w2c, time = res
                     mask = getattr(self.dataset, "get_mask", lambda idx: None)(index)
                 R, T = w2c
-                FovX = focal2fov(self.dataset.focal[0], image.shape[2])
-                FovY = focal2fov(self.dataset.focal[0], image.shape[1])
+                get_focal = getattr(self.dataset, "get_focal", None)
+                if get_focal is not None:
+                    fx, fy = get_focal(index)
+                else:
+                    fx = self.dataset.focal[0]
+                    fy = self.dataset.focal[1] if len(self.dataset.focal) > 1 else self.dataset.focal[0]
+                FovX = focal2fov(fx, image.shape[2])
+                FovY = focal2fov(fy, image.shape[1])
             except:
                 caminfo = self.dataset[index]
                 image = caminfo.image
@@ -74,6 +80,14 @@ class FourDGSdataset(Dataset):
     @property
     def has_offsets(self):
         return getattr(self.dataset, "has_offsets", False)
+
+    @property
+    def frame_times_s(self):
+        return getattr(self.dataset, "frame_times_s", {})
+
+    @property
+    def has_frame_times(self):
+        return getattr(self.dataset, "has_frame_times", False)
 
     @property
     def drift_s_per_s(self):

@@ -104,6 +104,9 @@ class OptimizationParams(StrictModel):
     percent_dense: float = 0.01
     lambda_dssim: float = 0
     lambda_lpips: float = 0
+    filter_loss_arm: str = ""
+    lambda_filter: float = 0.0
+    filter_loss_fine_only: bool = True
     weight_constraint_init: float = 1
     weight_constraint_after: float = 0.2
     weight_decay_iteration: int = 5000
@@ -116,6 +119,8 @@ class OptimizationParams(StrictModel):
     densify_grad_threshold_after: float = 0.0002
     pruning_from_iter: int = 500
     pruning_interval: int = 100
+    prune_min_points: int = 0
+    prune_big_points_after_iter: int = -1
     max_points: int = 360_000
     opacity_threshold_coarse: float = 0.005
     opacity_threshold_fine_init: float = 0.005
@@ -207,6 +212,10 @@ class ModelParams(StrictModel):
     learnable_camera_offsets: bool = False
     use_roi_voxels: bool = False
     use_fourier_rigid_head: bool = False
+    aabb_percentile: float = 0.0
+    deform_roi_only: bool = False
+    deform_roi_bbox: Optional[list[float]] = None
+    holdout_cameras: list[str] = Field(default_factory=list)
 
 
 class PipelineParams(StrictModel):
@@ -238,6 +247,7 @@ class TrainConfig(StrictModel):
     start_checkpoint: Optional[str] = None
     expname: str = ""
     configs: str = ""
+    seed: int = 6666
 
 
 class RenderClusterConfig(StrictModel):
@@ -532,6 +542,14 @@ class AmpConfig(StrictModel):
     quiet: bool = False
     iteration: int = -1
     configs: Optional[str] = None
+    # Per-part amplification + post-segmentation part-joining controls
+    seg_labels: Optional[str] = None
+    target_n_parts: Optional[int] = None
+    part_merge_motion_weight: float = 1.0
+    part_merge_spatial_weight: float = 0.25
+    amplify_parts: Optional[list[int]] = None
+    part_amp_factors: Optional[dict[int, float]] = None
+    part_coherence: float = 0.0
     channels: dict[str, AmpChannelConfig] = Field(
         default_factory=lambda: {c: AmpChannelConfig() for c in AMP_CHANNELS}
     )
@@ -543,6 +561,10 @@ class AmpConfig(StrictModel):
             raise ValueError(
                 f"unknown amp channel(s) {sorted(unknown)}; must be one of {AMP_CHANNELS}"
             )
+        if self.target_n_parts is not None and self.target_n_parts < 1:
+            raise ValueError(f"amp.target_n_parts must be >= 1 when set, got {self.target_n_parts!r}")
+        if not (0.0 <= self.part_coherence <= 1.0):
+            raise ValueError(f"amp.part_coherence must be in [0.0, 1.0], got {self.part_coherence!r}")
         return self
 
 
