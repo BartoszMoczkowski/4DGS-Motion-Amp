@@ -75,7 +75,7 @@ def track_template(
             dx = dy = 0.0
             if 1 <= mx < response.shape[1] - 1 and 1 <= my < response.shape[0] - 1:
                 denominator_x = 2 * (2 * response[my, mx] - response[my, mx + 1] - response[my, mx - 1])
-                denominator_y = 2 * (2 * response[my + 1, mx] - response[my - 1, mx] - response[my, mx])
+                denominator_y = 2 * (2 * response[my, mx] - response[my + 1, mx] - response[my - 1, mx])
                 if abs(denominator_x) > 1e-6:
                     dx = float(np.clip((response[my, mx + 1] - response[my, mx - 1]) / denominator_x, -1, 1))
                 if abs(denominator_y) > 1e-6:
@@ -225,10 +225,21 @@ def static_pass(metrics: dict, stable: bool) -> bool:
 
 
 def camera_times(offsets: dict, camera: str, frames: int) -> np.ndarray:
+    exposure = float(offsets.get("exposure_s", 0.01))
+    frame_times_map = offsets.get("frame_times_s")
+    if isinstance(frame_times_map, dict) and camera in frame_times_map:
+        raw = frame_times_map[camera][:frames]
+        arr = np.asarray(raw, dtype=np.float64)
+        if arr.ndim != 1 or len(arr) != frames:
+            raise ValueError(
+                f"frame_times_s[{camera!r}] has length {len(arr)}, expected {frames}"
+            )
+        if not np.isfinite(arr).all():
+            raise ValueError(f"Non-finite values in frame_times_s[{camera!r}]")
+        return arr + exposure / 2.0
     fps = float(offsets["fps"])
     delta = float(offsets["offsets_s"][camera])
     drift = float(offsets.get("drift_s_per_s", {}).get(camera, 0.0))
-    exposure = float(offsets.get("exposure_s", 0.01))
     return (1.0 + drift) * np.arange(frames, dtype=np.float64) / fps + delta + exposure / 2
 
 

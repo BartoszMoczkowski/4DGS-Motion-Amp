@@ -1,0 +1,21 @@
+# Phase C (L1_u): 30k iterations on top of H1_u (3D ROI HexPlane AABB + static outer background)
+extends: turbine_r1_missing_6_undistorted_h1u
+name: turbine_r1_missing_6_undistorted_l1u
+
+model:
+  model_path: "output/multipleview/turbine_r1_missing_6_undistorted_l1u"
+
+train:
+  port: 6026
+  expname: "multipleview/turbine_r1_missing_6_undistorted_l1u"
+  test_iterations: [3000, 7000, 15000, 30000]
+  save_iterations: [3000, 7000, 15000, 30000]
+
+hidden:
+  regularizer_anneal_iter: 6000
+
+optim:
+  iterations: 30000
+  coarse_iterations: 500
+  densify_until_iter: 9000
+  position_lr_max_steps: 30000

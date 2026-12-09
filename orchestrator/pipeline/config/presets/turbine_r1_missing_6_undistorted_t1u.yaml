@@ -1,0 +1,11 @@
+# Phase B (T1_u): undistorted ROI v3 + sigma=32 background blur + 5-frame temporal median
+extends: turbine_r1_missing_6_undistorted_baseline
+name: turbine_r1_missing_6_undistorted_t1u
+
+model:
+  source_path: "hex_deform_eval/data/turbine_r1_missing_6_undistorted_t1u_s32_tm5"
+  model_path: "output/multipleview/turbine_r1_missing_6_undistorted_t1u"
+
+train:
+  port: 6024
+  expname: "multipleview/turbine_r1_missing_6_undistorted_t1u"

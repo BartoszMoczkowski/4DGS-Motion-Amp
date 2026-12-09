@@ -2,10 +2,12 @@ import numpy as np
 
 from hex_deform_eval.real_observability import (
     analyze_track,
+    camera_times,
     harmonic_fit,
     moving_pass,
     roi_mask,
     static_pass,
+    track_template,
 )
 
 
@@ -69,3 +71,35 @@ def test_incomplete_track_is_rejected_without_nan_metrics():
     assert not metrics["bounded"]
     assert not moving_pass(metrics, stable=False)
     assert np.isfinite(metrics["r2"])
+
+
+def test_track_template_recovers_subpixel_vertical_shift():
+    rng = np.random.default_rng(7)
+    base = rng.uniform(40, 210, size=(81, 81)).astype(np.float32)
+    import cv2
+
+    base = cv2.GaussianBlur(base, (5, 5), 1.0)
+    frames = [np.clip(np.rint(base), 0, 255).astype(np.uint8)]
+    for dy in (0.35, -0.35):
+        m = np.float32([[1.0, 0.0, 0.0], [0.0, 1.0, dy]])
+        shifted = cv2.warpAffine(base, m, (81, 81), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT)
+        frames.append(np.clip(np.rint(shifted), 0, 255).astype(np.uint8))
+
+    pts = np.array([[40.0, 40.0]], dtype=np.float32)
+    tracks, corr = track_template(frames, pts, patch_radius=12, search_radius=6)
+
+    assert abs((tracks[1, 0, 1] - 40.0) - 0.35) < 0.05
+    assert abs((tracks[2, 0, 1] - 40.0) - (-0.35)) < 0.05
+    assert np.all(corr > 0.95)
+
+
+def test_camera_times_prefers_frame_times_s_with_gap():
+    offsets = {
+        "fps": 20.0,
+        "exposure_s": 0.01,
+        "offsets_s": {"cam01": 0.0},
+        "frame_times_s": {"cam01": [0.0, 0.05, 0.15, 0.20]},
+    }
+    t = camera_times(offsets, "cam01", 4)
+    assert np.allclose(t, [0.005, 0.055, 0.155, 0.205])
+

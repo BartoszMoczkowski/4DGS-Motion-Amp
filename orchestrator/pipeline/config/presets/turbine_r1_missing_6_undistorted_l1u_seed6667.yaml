@@ -1,0 +1,11 @@
+# Step 3 promotion validation: second-seed (6667) confirmation of L1_u (30k + 3D ROI HexPlane AABB)
+extends: turbine_r1_missing_6_undistorted_l1u
+name: turbine_r1_missing_6_undistorted_l1u_seed6667
+
+model:
+  model_path: "output/multipleview/turbine_r1_missing_6_undistorted_l1u_seed6667"
+
+train:
+  port: 6029
+  seed: 6667
+  expname: "multipleview/turbine_r1_missing_6_undistorted_l1u_seed6667"

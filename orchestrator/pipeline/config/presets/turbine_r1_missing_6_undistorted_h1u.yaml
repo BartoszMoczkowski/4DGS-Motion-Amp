@@ -1,0 +1,13 @@
+# Phase C (H1_u): 3D ROI-focused HexPlane AABB + static outer background on raw undistorted frames
+extends: turbine_r1_missing_6_undistorted_baseline
+name: turbine_r1_missing_6_undistorted_h1u
+
+model:
+  source_path: "data/multipleview/turbine_r1_missing_6_undistorted"
+  model_path: "output/multipleview/turbine_r1_missing_6_undistorted_h1u"
+  deform_roi_only: true
+  deform_roi_bbox: [-1.71, -2.02, -1.09, 1.29, 0.83, 2.69]
+
+train:
+  port: 6025
+  expname: "multipleview/turbine_r1_missing_6_undistorted_h1u"

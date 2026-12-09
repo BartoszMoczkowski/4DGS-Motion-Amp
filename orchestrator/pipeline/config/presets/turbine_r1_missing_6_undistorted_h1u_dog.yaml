@@ -1,0 +1,15 @@
+# Post-calibration DoG filter loss retest on H1_u (15k + 3D ROI HexPlane AABB)
+extends: turbine_r1_missing_6_undistorted_h1u
+name: turbine_r1_missing_6_undistorted_h1u_dog
+
+model:
+  model_path: "output/multipleview/turbine_r1_missing_6_undistorted_h1u_dog"
+
+train:
+  port: 6027
+  expname: "multipleview/turbine_r1_missing_6_undistorted_h1u_dog"
+
+optim:
+  filter_loss_arm: "dog"
+  lambda_filter: 0.2
+  filter_loss_fine_only: true
