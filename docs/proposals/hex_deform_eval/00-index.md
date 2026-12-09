@@ -59,7 +59,8 @@ End-to-end E0 stock short training recovers 36.6% amplitude with correct directi
 - `21-filter-benchmark.md`: real, synthetic-GT, and H.265-degraded image-filter comparison; no production winner and dense-modal next direction.
 - `22-filtered-loss-result.md`: end-to-end filtered-loss training, cross-seed, and camera-holdout results; no production filter adopted.
 - `23-roi-background-filter-result.md`: user-reviewed ROI plus σ32 background-only blur; fewer Gaussians but no foreground reallocation and worse raw-image fit.
-- `24-findings-and-next-steps.md`: R0/R1 interpretation and gated spatial+temporal filtering, geometry-first, and model-side experiment plan.
+- `24-findings-and-next-steps.md`: post-calibration 4DGS + segmentation baseline (`24.78 dB`), spectral-spatial diagnosis, and staged segmentation-improvement roadmap (3D ROI/frequency segmentation, undistorted ROI filtering, longer training/coarse init, and HexPlane AABB focusing).
+- `25-filter-retest-and-l1u-validation.md`: post-calibration DoG/Sobel auxiliary filter-loss retest on `H1_u` (rejected) and `L1_u` Step 3 second-seed (`6667`, passed) + held-out camera (`cam04`/`cam09`) validation.
 - `14-gpu-optimization-walkthrough.md`: detailed slowdown, VRAM, allocator, benchmark, and sustained-runtime walkthrough.
 
 ## Decision matrix
