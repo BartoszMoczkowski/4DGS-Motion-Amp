@@ -94,6 +94,20 @@ class AmpStage(Stage):
             *bool_flag("low_vram", cfg.get("low_vram_mode", False)),
             *bool_flag("frozen_cam", cfg.get("frozen_cam", False)),
         ]
+        if cfg.get("seg_labels"):
+            seg_container = ctx.paths.to_container(Path(cfg["seg_labels"]), env="cuda")
+            args.extend(flag("seg_labels", str(seg_container)))
+        if cfg.get("target_n_parts") is not None:
+            args.extend(flag("target_n_parts", int(cfg["target_n_parts"])))
+        if cfg.get("seg_labels") or cfg.get("target_n_parts") is not None:
+            args.extend(flag("part_merge_motion_weight", float(cfg.get("part_merge_motion_weight", 1.0))))
+            args.extend(flag("part_merge_spatial_weight", float(cfg.get("part_merge_spatial_weight", 0.25))))
+            args.extend(flag("part_coherence", float(cfg.get("part_coherence", 0.0))))
+        if cfg.get("amplify_parts"):
+            args.extend(["--amplify_parts", *[str(int(p)) for p in cfg["amplify_parts"]]])
+        if cfg.get("part_amp_factors"):
+            import json
+            args.extend(flag("part_amp_factors", json.dumps(cfg["part_amp_factors"])))
 
         run_cuda_script(ctx, "amp", args, log_name="amp")
 

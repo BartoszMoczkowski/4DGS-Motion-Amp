@@ -110,6 +110,51 @@ def _make_minicam(R: np.ndarray, T: np.ndarray, W: int, H: int, fx: float, fy: f
     )
 
 
+def _project_points_to_camera(
+    means_world,
+    full_proj_transform,
+    world_view_transform,
+    W: int,
+    H: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Project 3D world points into screen pixels using 3DGS row-vector transforms.
+
+    ``world_view_transform`` and ``full_proj_transform`` follow 3DGS's transposed
+    row-vector convention (``[x, y, z, 1] @ M``). Returns
+    ``(pix_u, pix_v, z_view, in_frustum, in_image)``.
+    """
+    n = len(means_world)
+    if hasattr(means_world, "detach"):
+        import torch
+
+        ones = torch.ones((n, 1), dtype=means_world.dtype, device=means_world.device)
+        means_homo = torch.cat([means_world, ones], dim=1)
+        proj = (means_homo @ full_proj_transform).detach().cpu().numpy()
+        view_homo = (means_homo @ world_view_transform).detach().cpu().numpy()
+    else:
+        means_np = np.asarray(means_world, dtype=np.float32)
+        means_homo = np.concatenate([means_np, np.ones((n, 1), dtype=np.float32)], axis=1)
+        proj = means_homo @ np.asarray(full_proj_transform, dtype=np.float32)
+        view_homo = means_homo @ np.asarray(world_view_transform, dtype=np.float32)
+
+    w = proj[:, 3]
+    w = np.where(np.abs(w) < 1e-8, 1e-8, w)
+    ndc = proj[:, :3] / w[:, None]
+    u = (ndc[:, 0] + 1.0) * 0.5 * W
+    # In COLMAP/3DGS view coordinates +Y points down and P[1,1] > 0, so ndc_y = -1 is top (v = 0).
+    v = (ndc[:, 1] + 1.0) * 0.5 * H
+    pix_u = np.rint(u).astype(np.int32)
+    pix_v = np.rint(v).astype(np.int32)
+    z_view = view_homo[:, 2]
+    in_frustum = (
+        (ndc[:, 0] >= -1.0) & (ndc[:, 0] <= 1.0)
+        & (ndc[:, 1] >= -1.0) & (ndc[:, 1] <= 1.0)
+        & (ndc[:, 2] >= -1.0) & (ndc[:, 2] <= 1.0)
+    )
+    in_image = (pix_u >= 0) & (pix_u < W) & (pix_v >= 0) & (pix_v < H)
+    return pix_u, pix_v, z_view, in_frustum, in_image
+
+
 def lift_masks(
     gaussians: GaussianModel,
     pipeline_params: PipelineParams,
@@ -170,33 +215,14 @@ def lift_masks(
         depth_map = out["depth"].squeeze().cpu().numpy()  # (H, W)
         H, W = depth_map.shape
 
-        # Project means to this camera
-        means_homo = torch.cat([means_world, torch.ones(n, 1, device=device)], dim=1)  # (N, 4)
-        proj = (cam.full_proj_transform @ means_homo.T).T  # (N, 4)
-        proj = proj.cpu().numpy()
-
-        # NDC -> screen
-        w = proj[:, 3]
-        w = np.where(np.abs(w) < 1e-8, 1e-8, w)
-        ndc = proj[:, :3] / w[:, None]
-        u = (ndc[:, 0] + 1.0) * 0.5 * W
-        v = (1.0 - (ndc[:, 1] + 1.0) * 0.5) * H  # flip Y for image coords
-        pix_u = np.rint(u).astype(np.int32)
-        pix_v = np.rint(v).astype(np.int32)
-
-        # View-space z for depth comparison
-        view_homo = (cam.world_view_transform.cpu() @ means_homo.T).T.cpu().numpy()
-        z_view = view_homo[:, 2]
-
-        # Frustum bounds
-        in_frustum = (
-            (ndc[:, 0] >= -1.0) & (ndc[:, 0] <= 1.0) &
-            (ndc[:, 1] >= -1.0) & (ndc[:, 1] <= 1.0) &
-            (ndc[:, 2] >= -1.0) & (ndc[:, 2] <= 1.0)
+        # Project means to this camera (3DGS row-vector convention)
+        pix_u, pix_v, z_view, in_frustum, in_image = _project_points_to_camera(
+            means_world,
+            cam.full_proj_transform,
+            cam.world_view_transform,
+            W,
+            H,
         )
-
-        # Pixel bounds
-        in_image = (pix_u >= 0) & (pix_u < W) & (pix_v >= 0) & (pix_v < H)
 
         # Mask hit
         in_mask = np.zeros(n, dtype=bool)

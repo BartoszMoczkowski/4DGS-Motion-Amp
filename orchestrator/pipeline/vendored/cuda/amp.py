@@ -241,7 +241,59 @@ def build_freq_cutoffs(freq_low, freq_high):
     return list(zip(freq_low, freq_high))
 
 
-def amplify_frame_data_eulerian(values_list, amp_factors, freq_cutoffs, low_vram_mode=False):
+def _apply_part_amplification(
+    temporal_mean,
+    values_delta_filtered,
+    a,
+    param_idx,
+    *,
+    part_labels=None,
+    per_gaussian_gain=None,
+    part_coherence=0.0,
+):
+    """Apply scalar or per-part/per-Gaussian amplification with optional part-level coherence.
+
+    When ``per_gaussian_gain`` is None, reduces identically to ``temporal_mean + a * values_delta_filtered``.
+    When ``part_labels`` is provided and ``param_idx == 0`` (pos3d) with ``part_coherence > 0``,
+    blends each foreground Gaussian's filtered displacement toward its part's mean filtered
+    displacement before scaling by the per-Gaussian gain (background ``label < 0`` stays at gain 1.0).
+    """
+    if per_gaussian_gain is None:
+        return temporal_mean + a * values_delta_filtered
+
+    delta = values_delta_filtered
+    if (
+        param_idx == 0
+        and part_labels is not None
+        and float(part_coherence) > 0.0
+    ):
+        alpha = float(min(max(part_coherence, 0.0), 1.0))
+        delta = delta.clone()
+        lbl_t = torch.as_tensor(part_labels, device=delta.device, dtype=torch.long)
+        for pid in torch.unique(lbl_t):
+            if int(pid.item()) < 0:
+                continue
+            mask = lbl_t == pid
+            if int(mask.sum().item()) > 1:
+                part_mean = delta[mask].mean(dim=0, keepdim=True)
+                delta[mask] = (1.0 - alpha) * delta[mask] + alpha * part_mean
+
+    gain_t = torch.as_tensor(per_gaussian_gain, device=delta.device, dtype=delta.dtype)
+    view_shape = (gain_t.shape[0],) + (1,) * (delta.ndim - 1)
+    return temporal_mean + gain_t.view(*view_shape) * delta
+
+
+def amplify_frame_data_eulerian(
+    values_list,
+    amp_factors,
+    freq_cutoffs,
+    low_vram_mode=False,
+    *,
+    part_labels=None,
+    amplify_parts=None,
+    part_amp_factors=None,
+    part_coherence=0.0,
+):
     """Implementation of the eulerian amplification algorithm
 
     SEMANTICS CHANGED (2026-10-05 correctness review, bugs 1, 2, 7, 13): this method now
@@ -307,8 +359,25 @@ def amplify_frame_data_eulerian(values_list, amp_factors, freq_cutoffs, low_vram
         
         del fft_delta_filtered, lower_bound, upper_bound 
 
-        # calculuate the amplified value: mean + a * filtered deviation
-        amped_values = temporal_mean + a * values_delta_filtered
+        # calculuate the amplified value: mean + a * filtered deviation (or per-part gain + coherence)
+        per_g_gain = None
+        if part_labels is not None:
+            from motion_amp.part_merge import build_per_gaussian_gain
+            per_g_gain = build_per_gaussian_gain(
+                part_labels,
+                a,
+                amplify_parts=amplify_parts,
+                part_amp_factors=part_amp_factors,
+            )
+        amped_values = _apply_part_amplification(
+            temporal_mean,
+            values_delta_filtered,
+            a,
+            i,
+            part_labels=part_labels,
+            per_gaussian_gain=per_g_gain,
+            part_coherence=part_coherence,
+        )
         # repair the parameter domain after amplification (bug 11)
         amped_values = _sanitize_amplified_values(amped_values, i)
 
@@ -410,7 +479,17 @@ def amplify_frame_data_eulerian_mod(values_list, amp_factors, freq_cutoffs,low_v
         torch.cuda.empty_cache() # clear the GPU cache
     return values_list
 
-def amplify_frame_data_eulerian_abs(values_list, amp_factors, freq_cutoffs,low_vram_mode=False):
+def amplify_frame_data_eulerian_abs(
+    values_list,
+    amp_factors,
+    freq_cutoffs,
+    low_vram_mode=False,
+    *,
+    part_labels=None,
+    amplify_parts=None,
+    part_amp_factors=None,
+    part_coherence=0.0,
+):
     """Implementation of the eulerian absolute amplification algorithm
 
     SEMANTICS CHANGED (2026-10-05 correctness review, bugs 2, 13): the reference frame is now
@@ -473,8 +552,25 @@ def amplify_frame_data_eulerian_abs(values_list, amp_factors, freq_cutoffs,low_v
 
         del lower_bound, upper_bound
 
-        # calculuate the amplified value: mean + a * filtered deviation
-        amped_values = temporal_mean + a * values_delta_filtered
+        # calculuate the amplified value: mean + a * filtered deviation (or per-part gain + coherence)
+        per_g_gain = None
+        if part_labels is not None:
+            from motion_amp.part_merge import build_per_gaussian_gain
+            per_g_gain = build_per_gaussian_gain(
+                part_labels,
+                a,
+                amplify_parts=amplify_parts,
+                part_amp_factors=part_amp_factors,
+            )
+        amped_values = _apply_part_amplification(
+            temporal_mean,
+            values_delta_filtered,
+            a,
+            i,
+            part_labels=part_labels,
+            per_gaussian_gain=per_g_gain,
+            part_coherence=part_coherence,
+        )
         # repair the parameter domain after amplification (bug 11)
         amped_values = _sanitize_amplified_values(amped_values, i)
   
@@ -718,7 +814,31 @@ def multithread_write(image_list, path):
 to8b = lambda x : (255*np.clip(x.cpu().numpy(),0,1)).astype(np.uint8) # Taken from 4DGS to run the render pipeline correctly
 
 
-def render_set_amp(model_path, name, iteration, views, gaussians, pipeline, background, cam_type, amp_factors, freq_cutoffs, method = "eulerian", low_vram_mode=False, path="render.mp4",fps=20, frozen_cam=False):
+def render_set_amp(
+    model_path,
+    name,
+    iteration,
+    views,
+    gaussians,
+    pipeline,
+    background,
+    cam_type,
+    amp_factors,
+    freq_cutoffs,
+    method="eulerian",
+    low_vram_mode=False,
+    path="render.mp4",
+    fps=20,
+    frozen_cam=False,
+    *,
+    seg_labels_path=None,
+    target_n_parts=None,
+    part_merge_motion_weight=1.0,
+    part_merge_spatial_weight=0.25,
+    amplify_parts=None,
+    part_amp_factors=None,
+    part_coherence=0.0,
+):
     """
     Modified rendering function from 4DGS with amplification.
     Args:
@@ -756,9 +876,45 @@ def render_set_amp(model_path, name, iteration, views, gaussians, pipeline, back
     # frame data is kept off the GPU during extraction in low VRAM mode)
     values_list, rasterizer_settings_list = generate_frame_data(views,gaussians,pipeline,background,cam_type, low_vram_mode)
     
+    # Step 1.5 (optional): load segmentation labels and join foreground parts to target_n_parts
+    merged_part_labels = None
+    if seg_labels_path:
+        import json
+        from motion_amp.part_merge import merge_segmentation_parts
+
+        seg_data = np.load(seg_labels_path)
+        raw_labels = seg_data["labels"]
+        pos3d_traj = torch.stack([p.detach().cpu() for p in values_list[0]], dim=1).numpy()  # [N, T, 3]
+        merged_part_labels, merge_info = merge_segmentation_parts(
+            raw_labels,
+            pos3d_traj,
+            target_n_parts,
+            motion_weight=part_merge_motion_weight,
+            spatial_weight=part_merge_spatial_weight,
+        )
+        print(
+            f"[part_amp] Joined {merge_info['initial_n_parts']} -> {merge_info['final_n_parts']} "
+            f"foreground parts (target={target_n_parts}, coherence={part_coherence}); "
+            f"sizes={merge_info['part_sizes']}"
+        )
+        merge_meta_path = os.path.join(model_path, name, os.path.splitext(path)[0] + "_part_merge.json")
+        with open(merge_meta_path, "w", encoding="utf-8") as mf:
+            json.dump(merge_info, mf, indent=2)
+
     # Step 2: amplify the motion
     try:
-        if method == "eulerian":
+        if merged_part_labels is not None:
+            values_list = amplify_frame_data_eulerian(
+                values_list,
+                amp_factors,
+                freq_cutoffs,
+                low_vram_mode,
+                part_labels=merged_part_labels,
+                amplify_parts=amplify_parts,
+                part_amp_factors=part_amp_factors,
+                part_coherence=part_coherence,
+            )
+        elif method == "eulerian":
             values_list = amplify_frame_data_eulerian(values_list,amp_factors,freq_cutoffs, low_vram_mode)
         elif method == "eulerian_abs":
             values_list = amplify_frame_data_eulerian_abs(values_list,amp_factors,freq_cutoffs, low_vram_mode)
@@ -788,7 +944,27 @@ def render_set_amp(model_path, name, iteration, views, gaussians, pipeline, back
     del values_list, render_list, gt_list
     torch.cuda.empty_cache()
 
-def render_sets(dataset : ModelParams, hyperparam, iteration : int, pipeline : PipelineParams, amp_factors : list, freq_cutoffs : list, method = "eulerian", low_vram_mode=False, path="render.mp4",fps=20, frozen_cam=False):
+def render_sets(
+    dataset: ModelParams,
+    hyperparam,
+    iteration: int,
+    pipeline: PipelineParams,
+    amp_factors: list,
+    freq_cutoffs: list,
+    method="eulerian",
+    low_vram_mode=False,
+    path="render.mp4",
+    fps=20,
+    frozen_cam=False,
+    *,
+    seg_labels_path=None,
+    target_n_parts=None,
+    part_merge_motion_weight=1.0,
+    part_merge_spatial_weight=0.25,
+    amplify_parts=None,
+    part_amp_factors=None,
+    part_coherence=0.0,
+):
     # helper function to load the model before running the pipeline 
     # Based on the same function from 4DGS
 
@@ -799,7 +975,30 @@ def render_sets(dataset : ModelParams, hyperparam, iteration : int, pipeline : P
         bg_color = [1,1,1] if dataset.white_background else [0, 0, 0]
         background = torch.tensor(bg_color, dtype=torch.float32, device="cuda")
 
-        render_set_amp(dataset.model_path,"video",scene.loaded_iter,scene.getVideoCameras(),gaussians,pipeline,background,cam_type,amp_factors,freq_cutoffs, method=method, low_vram_mode=low_vram_mode, path=path,fps=fps, frozen_cam=frozen_cam)
+        render_set_amp(
+            dataset.model_path,
+            "video",
+            scene.loaded_iter,
+            scene.getVideoCameras(),
+            gaussians,
+            pipeline,
+            background,
+            cam_type,
+            amp_factors,
+            freq_cutoffs,
+            method=method,
+            low_vram_mode=low_vram_mode,
+            path=path,
+            fps=fps,
+            frozen_cam=frozen_cam,
+            seg_labels_path=seg_labels_path,
+            target_n_parts=target_n_parts,
+            part_merge_motion_weight=part_merge_motion_weight,
+            part_merge_spatial_weight=part_merge_spatial_weight,
+            amplify_parts=amplify_parts,
+            part_amp_factors=part_amp_factors,
+            part_coherence=part_coherence,
+        )
 
 
 def get_combined_args(parser : ArgumentParser, model_path = None,config_path = None):
@@ -893,6 +1092,18 @@ if __name__ == "__main__":
                              "(semantics changed 2026-10-05; see amplify_frame_data_eulerian's docstring)")
     parser.add_argument("--low_vram", action="store_true")
     parser.add_argument("--frozen_cam", action="store_true")
+    parser.add_argument("--seg_labels", type=str, default=None,
+                        help="Optional path to segmentation .npz ('labels' array) for per-part amplification")
+    parser.add_argument("--target_n_parts", type=int, default=None,
+                        help="Optional number of foreground parts to join initial segmentation into before amplification")
+    parser.add_argument("--part_merge_motion_weight", type=float, default=1.0)
+    parser.add_argument("--part_merge_spatial_weight", type=float, default=0.25)
+    parser.add_argument("--amplify_parts", type=int, nargs="+", default=None,
+                        help="Optional list of joined foreground part IDs to amplify (default: all foreground >= 0)")
+    parser.add_argument("--part_amp_factors", type=str, default=None,
+                        help="Optional JSON dict mapping joined part_id -> amplification factor")
+    parser.add_argument("--part_coherence", type=float, default=0.0,
+                        help="Blend [0..1] between per-Gaussian (0.0) and part-mean coherent (1.0) pos3d displacement")
 
     args = get_combined_args(parser)
     print("Rendering " , args.model_path)
@@ -906,6 +1117,11 @@ if __name__ == "__main__":
         args = merge_hparams(args, config)
 
     safe_state(args.quiet)
+
+    parsed_part_factors = None
+    if getattr(args, "part_amp_factors", None):
+        import json
+        parsed_part_factors = {int(k): float(v) for k, v in json.loads(args.part_amp_factors).items()}
 
     # bug 14: validate lengths and broadcast instead of silently truncating with zip()
     freq_cutoffs = build_freq_cutoffs(args.freq_low, args.freq_high)
@@ -921,5 +1137,12 @@ if __name__ == "__main__":
         low_vram_mode=args.low_vram, 
         frozen_cam=args.frozen_cam,
         path=args.video_path,
-        fps=args.video_fps
+        fps=args.video_fps,
+        seg_labels_path=getattr(args, "seg_labels", None),
+        target_n_parts=getattr(args, "target_n_parts", None),
+        part_merge_motion_weight=getattr(args, "part_merge_motion_weight", 1.0),
+        part_merge_spatial_weight=getattr(args, "part_merge_spatial_weight", 0.25),
+        amplify_parts=getattr(args, "amplify_parts", None),
+        part_amp_factors=parsed_part_factors,
+        part_coherence=getattr(args, "part_coherence", 0.0),
         )
