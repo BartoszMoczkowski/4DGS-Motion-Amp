@@ -1,0 +1,33 @@
+# Controlled Arms A-D background-reuse pilot ablation for the 8_12 capture series.
+# Background asset: assets/backgrounds/8_12_background/
+#   1. Convert raw 8_12_background and 8_12_<run> captures into data/multipleview/
+#   2. Build immutable asset:
+#        uv run amp bg build data/multipleview/8_12_background --id 8_12_background --roi-bbox "<x0 y0 z0 x1 y1 z1>"
+#   3. Verify rig calibration on each dynamic capture:
+#        uv run amp bg verify 8_12_background data/multipleview/8_12_run01
+#   4. Execute pilot arms (or run via `amp exp run experiments/bg_reuse_ablation.yaml`
+#      once data/multipleview/8_12_manifest.json lists the converted 8_12 pilot cells).
+name: bg_reuse_ablation
+
+scene_gen:
+  enabled: false
+
+capture:
+  manifest: data/multipleview/8_12_manifest.json
+  cells:
+    - 8_12_cond01_rep01
+    - 8_12_cond01_rep02
+    - 8_12_cond02_rep01
+  reuse_existing: true
+
+pipeline:
+  preset: bg_reuse_8_12
+  overrides:
+    render: {skip_train: true, skip_test: true}
+
+# Arms A-D reference overrides (applied per-arm via `amp train` or sweep overrides):
+#   Arm A (from_scratch):  model.background_mode=none, model.background_asset=""
+#   Arm B (warm_start):    model.background_mode=warm_start, model.background_asset=8_12_background
+#   Arm C (frozen_geom):   model.background_mode=frozen_geom, model.background_asset=8_12_background
+#   Arm D (compositional): model.background_mode=compositional, model.background_asset=8_12_background
+stages: [train.default]

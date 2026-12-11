@@ -172,20 +172,60 @@ def render(
         colors_precomp = override_color
         shs_final = None
 
-    # Rasterize visible Gaussians to image, obtain their radii (on screen). 
-    # time3 = get_time()
-    rendered_image, radii, depth = rasterizer(
-        means3D = means3D_final,
-        means2D = means2D,
-        shs = shs_final,
-        colors_precomp = colors_precomp,
-        opacities = opacity,
-        scales = scales_final,
-        rotations = rotations_final,
-        cov3D_precomp = cov3D_precomp)
-    # time4 = get_time()
-    # print("rasterization:",time4-time3)
-    # breakpoint()
+    # Rasterize visible Gaussians to image, obtain their radii (on screen).
+    bg_branch = getattr(pc, "background_branch", None)
+    bg_count = 0
+    if bg_branch is not None:
+        cam_name = getattr(viewpoint_camera, "cam_name", None) or getattr(viewpoint_camera, "image_name", None)
+        if cam_name is not None:
+            cam_name = str(cam_name).split("_")[0]
+        xyz_bg, scales_bg, rots_bg, op_bg, shs_bg = bg_branch.get_render_tensors(
+            cam_name=cam_name,
+            appearance_adapter=getattr(pc, "appearance_adapter", None),
+            target_sh_degree=pc.max_sh_degree,
+        )
+        bg_count = int(xyz_bg.shape[0])
+        means3D_rast = torch.cat((xyz_bg, means3D_final), dim=0)
+        scales_rast = torch.cat((scales_bg, scales_final), dim=0)
+        rotations_rast = torch.cat((rots_bg, rotations_final), dim=0)
+        opacity_rast = torch.cat((op_bg, opacity), dim=0)
+        if shs_final is not None:
+            shs_rast = torch.cat((shs_bg, shs_final), dim=0)
+        else:
+            shs_rast = None
+        if colors_precomp is not None:
+            bg_colors = torch.full((bg_count, 3), 0.5, dtype=colors_precomp.dtype, device=colors_precomp.device)
+            colors_rast = torch.cat((bg_colors, colors_precomp), dim=0)
+        else:
+            colors_rast = None
+        # Rebuild leaf screenspace_points matching concatenated [bg, fg] count
+        screenspace_points = torch.zeros_like(means3D_rast, dtype=means3D_rast.dtype, requires_grad=True, device=means3D_rast.device) + 0
+        try:
+            screenspace_points.retain_grad()
+        except Exception:
+            pass
+        means2D = screenspace_points
+        rendered_image, radii_all, depth = rasterizer(
+            means3D=means3D_rast,
+            means2D=means2D,
+            shs=shs_rast,
+            colors_precomp=colors_rast,
+            opacities=opacity_rast,
+            scales=scales_rast,
+            rotations=rotations_rast,
+            cov3D_precomp=cov3D_precomp,
+        )
+        radii = radii_all[bg_count:]
+    else:
+        rendered_image, radii, depth = rasterizer(
+            means3D = means3D_final,
+            means2D = means2D,
+            shs = shs_final,
+            colors_precomp = colors_precomp,
+            opacities = opacity,
+            scales = scales_final,
+            rotations = rotations_final,
+            cov3D_precomp = cov3D_precomp)
     # Those Gaussians that were frustum culled or had a radius of 0 were not visible.
     # They will be excluded from value updates used in the splitting criteria.
     return {"render": rendered_image,
@@ -193,5 +233,6 @@ def render(
             "visibility_filter" : radii > 0,
             "radii": radii,
             "depth": depth,
-            "means3D_final": means3D_final}
+            "means3D_final": means3D_final,
+            "bg_count": bg_count}
 

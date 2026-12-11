@@ -178,7 +178,6 @@ class Scene:
 
             if os.path.exists(mc_pth) and os.path.exists(mc_state):
                 try:
-                    import json
                     import torch
                     from scene.motion_components import (
                         MotionComponents,
@@ -251,8 +250,114 @@ class Scene:
                         print(f"[R9] Loaded FourierRigidHead ({state['frequency_hz']:.3f} Hz, pure_rigid={fh.pure_rigid}, static_bg={fh.static_background})")
                     except Exception as e:
                         print(f"Warning: could not load FourierRigidHead from {fh_pth}: {e}")
+
+            # Reusable static background re-hydration (delta checkpoints)
+            from scene.background_branch import (
+                APPEARANCE_STATE_FILENAME,
+                APPEARANCE_WEIGHTS_FILENAME,
+                AppearanceAdapter,
+                StaticBackgroundBranch,
+                load_background_ref,
+            )
+            bg_ref = load_background_ref(iter_path) or load_background_ref(self.model_path)
+            if bg_ref is not None:
+                try:
+                    import torch
+                    bg_dir = getattr(args, "background_asset", "") or bg_ref.get("bg_asset_dir", "")
+                    bg_mode = bg_ref.get("background_mode", "compositional")
+                    dev = "cuda" if torch.cuda.is_available() else "cpu"
+                    bg_branch = StaticBackgroundBranch(
+                        asset_dir=bg_dir,
+                        mode=bg_mode,
+                        max_sh_degree=self.gaussians.max_sh_degree,
+                        device=dev,
+                        verify_hash=True,
+                    )
+                    self.gaussians.background_branch = bg_branch
+                    print(
+                        f"[BG-REUSE] Re-hydrated frozen background {bg_branch.bg_id!r} "
+                        f"({bg_branch.num_points} pts, mode={bg_mode})"
+                    )
+                    app_pth = os.path.join(iter_path, APPEARANCE_WEIGHTS_FILENAME)
+                    app_state = os.path.join(iter_path, APPEARANCE_STATE_FILENAME)
+                    if not os.path.exists(app_pth):
+                        app_pth = os.path.join(self.model_path, APPEARANCE_WEIGHTS_FILENAME)
+                        app_state = os.path.join(self.model_path, APPEARANCE_STATE_FILENAME)
+                    if os.path.exists(app_pth) and os.path.exists(app_state):
+                        with open(app_state, "r", encoding="utf-8") as f:
+                            a_meta = json.load(f)
+                        adapter = AppearanceAdapter(
+                            mode=a_meta.get("mode", "per_camera_affine"),
+                            cam_names=a_meta.get("cam_names", []),
+                            min_gain=a_meta.get("min_gain", 0.7),
+                            max_gain=a_meta.get("max_gain", 1.3),
+                            max_bias=a_meta.get("max_bias", 0.3),
+                        ).to(dev)
+                        adapter.load_state_dict(torch.load(app_pth, map_location=dev), strict=False)
+                        adapter.eval()
+                        self.gaussians.appearance_adapter = adapter
+                        print(f"[BG-REUSE] Loaded AppearanceAdapter (mode={adapter.mode}) from {app_pth}")
+                except Exception as e:
+                    print(f"Warning: could not re-hydrate background_ref from {bg_ref}: {e}")
         else:
-            self.gaussians.create_from_pcd(scene_info.point_cloud, self.cameras_extent, self.maxtime)
+            bg_asset = str(getattr(args, "background_asset", "") or "").strip()
+            bg_mode = str(getattr(args, "background_mode", "none") or "none").strip()
+            if bg_asset and bg_mode != "none":
+                from scene.background_branch import (
+                    StaticBackgroundBranch,
+                    filter_pcd_to_roi,
+                    sample_roi_pcd,
+                )
+                if bg_mode == "warm_start":
+                    # Arm B: load pretrained background PLY as fully trainable Gaussians
+                    bg_ply = os.path.join(bg_asset, "background.ply") if os.path.isdir(bg_asset) else bg_asset
+                    self.gaussians.init_from_ply_with_reset(bg_ply, self.cameras_extent)
+                    print(f"[BG-REUSE] Arm B warm-start loaded {self.gaussians.get_xyz.shape[0]} trainable Gaussians from {bg_ply}")
+                elif bg_mode in ("compositional", "frozen_geom"):
+                    # Arm C / Arm D: frozen background branch + ROI-scoped foreground branch
+                    bg_branch = StaticBackgroundBranch(
+                        asset_dir=bg_asset,
+                        mode=bg_mode,
+                        max_sh_degree=self.gaussians.max_sh_degree,
+                        device="cuda",
+                        verify_hash=True,
+                    )
+                    self.gaussians.background_branch = bg_branch
+
+                    roi_bbox = (
+                        getattr(args, "deform_roi_bbox", None)
+                        or getattr(args, "roi_bbox", None)
+                        or bg_branch.roi_bbox
+                    )
+                    pad_m = float(getattr(args, "fg_roi_pad_m", 0.05) or 0.05)
+                    fg_init_mode = str(getattr(args, "fg_init_mode", "roi_pcd") or "roi_pcd")
+                    canon_ply = str(getattr(args, "canonical_target_ply", "") or "").strip()
+
+                    if fg_init_mode == "canonical_target" and canon_ply:
+                        self.gaussians.init_from_ply_with_reset(canon_ply, self.cameras_extent)
+                    elif roi_bbox is not None:
+                        if fg_init_mode == "roi_random":
+                            fg_pcd = sample_roi_pcd(roi_bbox, n_points=4096, pad_m=pad_m)
+                        else:
+                            fg_pcd = filter_pcd_to_roi(scene_info.point_cloud, roi_bbox, pad_m=pad_m)
+                        self.gaussians.create_from_pcd(fg_pcd, self.cameras_extent, self.maxtime)
+                        # Focus HexPlane AABB tightly on the padded target ROI
+                        b = [float(v) for v in roi_bbox]
+                        roi_min = np.array([b[0] - pad_m, b[1] - pad_m, b[2] - pad_m], dtype=np.float32)
+                        roi_max = np.array([b[3] + pad_m, b[4] + pad_m, b[5] + pad_m], dtype=np.float32)
+                        self.gaussians._deformation.deformation_net.set_aabb(roi_max, roi_min)
+                        self.gaussians._deformation = self.gaussians._deformation.to("cuda")
+                    else:
+                        self.gaussians.create_from_pcd(scene_info.point_cloud, self.cameras_extent, self.maxtime)
+
+                    print(
+                        f"[BG-REUSE] Attached {bg_mode} background {bg_branch.bg_id!r} "
+                        f"({bg_branch.num_points} frozen pts) + {self.gaussians.get_xyz.shape[0]} FG pts"
+                    )
+                else:
+                    raise ValueError(f"Unknown background_mode: {bg_mode!r}")
+            else:
+                self.gaussians.create_from_pcd(scene_info.point_cloud, self.cameras_extent, self.maxtime)
 
     def save(self, iteration, stage):
         if stage == "coarse":
@@ -262,6 +367,25 @@ class Scene:
             point_cloud_path = os.path.join(self.model_path, "point_cloud/iteration_{}".format(iteration))
         self.gaussians.save_ply(os.path.join(point_cloud_path, "point_cloud.ply"))
         self.gaussians.save_deformation(point_cloud_path)
+        if getattr(self.gaussians, "background_branch", None) is not None:
+            import torch
+            from scene.background_branch import (
+                APPEARANCE_STATE_FILENAME,
+                APPEARANCE_WEIGHTS_FILENAME,
+                save_background_ref,
+            )
+            n_fg = int(self.gaussians.get_xyz.shape[0])
+            save_background_ref(point_cloud_path, self.gaussians.background_branch, n_fg_points=n_fg)
+            save_background_ref(self.model_path, self.gaussians.background_branch, n_fg_points=n_fg)
+            adapter = getattr(self.gaussians, "appearance_adapter", None)
+            if adapter is not None:
+                torch.save(adapter.state_dict(), os.path.join(point_cloud_path, APPEARANCE_WEIGHTS_FILENAME))
+                torch.save(adapter.state_dict(), os.path.join(self.model_path, APPEARANCE_WEIGHTS_FILENAME))
+                summary_txt = json.dumps(adapter.get_summary(), indent=2)
+                with open(os.path.join(point_cloud_path, APPEARANCE_STATE_FILENAME), "w", encoding="utf-8") as f:
+                    f.write(summary_txt)
+                with open(os.path.join(self.model_path, APPEARANCE_STATE_FILENAME), "w", encoding="utf-8") as f:
+                    f.write(summary_txt)
     def getTrainCameras(self, scale=1.0):
         return self.train_camera
 

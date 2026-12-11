@@ -44,3 +44,4 @@ assets/w11_s1_*/
 # Isolated hex_deform_eval derived datasets and run artifacts
 hex_deform_eval/data/
 hex_deform_eval/runs/
+assets/backgrounds/

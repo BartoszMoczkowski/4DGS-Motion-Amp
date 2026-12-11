@@ -183,6 +183,16 @@ class OptimizationParams(StrictModel):
     split_merge_eval_window: int = 300
     split_merge_min_improvement: float = 0.05
     split_merge_cooldown_iters: int = 2000
+    # Reusable static background & per-run appearance adaptation
+    appearance_mode: Literal["none", "global_affine", "per_camera_affine"] = "per_camera_affine"
+    appearance_warmup_iters: int = 150
+    appearance_lr: float = 0.005
+    lambda_appearance_reg: float = 0.01
+    fg_init_mode: Literal["roi_pcd", "roi_random", "canonical_target"] = "roi_pcd"
+    fg_roi_pad_m: float = 0.05
+    fg_max_points: int = 80_000
+    verify_bg_alignment: bool = True
+    bg_alignment_min_psnr: float = 20.0
 
 
 class ModelParams(StrictModel):
@@ -216,6 +226,9 @@ class ModelParams(StrictModel):
     deform_roi_only: bool = False
     deform_roi_bbox: Optional[list[float]] = None
     holdout_cameras: list[str] = Field(default_factory=list)
+    background_asset: str = ""
+    background_mode: Literal["none", "warm_start", "frozen_geom", "compositional"] = "none"
+    canonical_target_ply: str = ""
 
 
 class PipelineParams(StrictModel):
@@ -743,5 +756,11 @@ class PipelineConfig(StrictModel):
             self.hidden.render_process = self.model.render_process
         elif "render_process" in hidden_set and "render_process" not in model_set:
             self.model.render_process = self.hidden.render_process
+
+        if self.model.background_mode != "none" and not self.model.background_asset.strip():
+            raise ValueError(
+                f"model.background_mode={self.model.background_mode!r} requires a non-empty "
+                "model.background_asset (bg_id or path to versioned background asset)"
+            )
 
         return self

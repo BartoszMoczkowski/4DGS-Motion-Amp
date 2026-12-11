@@ -128,6 +128,28 @@ class TrainStage(Stage):
         model_host.mkdir(parents=True, exist_ok=True)
         model_container = ctx.paths.to_container(model_host, env="cuda")
 
+        # Translate host background_asset / canonical_target_ply into container paths
+        # inside the stage bridge payload before emitting the bridge file.
+        bridge_payload = ctx.config.get("_bridge")
+        if isinstance(bridge_payload, dict) and isinstance(bridge_payload.get("model"), dict):
+            from ..artifacts.bg_assets import (
+                resolve_background_asset_dir,
+                verify_background_integrity,
+            )
+            bg_ref_raw = str(bridge_payload["model"].get("background_asset") or "").strip()
+            if bg_ref_raw:
+                bg_host = resolve_background_asset_dir(bg_ref_raw)
+                if (bg_host / "manifest.json").is_file():
+                    verify_background_integrity(bg_host)
+                bridge_payload["model"]["background_asset"] = str(
+                    ctx.paths.to_container(bg_host, env="cuda")
+                )
+            canon_raw = str(bridge_payload["model"].get("canonical_target_ply") or "").strip()
+            if canon_raw:
+                bridge_payload["model"]["canonical_target_ply"] = str(
+                    ctx.paths.to_container(Path(canon_raw).resolve(), env="cuda")
+                )
+
         bridge_container = write_stage_bridge(ctx)
 
         cfg = ctx.config  # TrainConfig's own fields (ip/port/.../checkpoint_iterations); see
@@ -231,6 +253,40 @@ class TrainStage(Stage):
                 model_meta["component_structural_history"] = sm_data.get("history", [])
             except Exception:
                 pass
+
+        bg_ref_file = model_host / "background_ref.json"
+        if bg_ref_file.is_file():
+            try:
+                model_meta["background_ref"] = json.loads(
+                    bg_ref_file.read_text(encoding="utf-8")
+                )
+            except Exception:
+                pass
+
+        bg_align_file = model_host / "bg_alignment_report.json"
+        if bg_align_file.is_file():
+            try:
+                model_meta["bg_alignment_report"] = json.loads(
+                    bg_align_file.read_text(encoding="utf-8")
+                )
+            except Exception:
+                pass
+
+        bg_summary_file = model_host / "bg_reuse_summary.json"
+        if bg_summary_file.is_file():
+            try:
+                model_meta["bg_reuse_summary"] = json.loads(
+                    bg_summary_file.read_text(encoding="utf-8")
+                )
+            except Exception:
+                pass
+
+        try:
+            model_meta["model_delta_bytes"] = sum(
+                p.stat().st_size for p in model_host.rglob("*") if p.is_file()
+            )
+        except Exception:
+            pass
 
         artifacts = {
             "model": Artifact(

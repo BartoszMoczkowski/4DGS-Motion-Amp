@@ -1,0 +1,27 @@
+# Base preset for reusable static-background 4DGS experiments.
+# Extends real_capture and configures the per-run appearance adapter, foreground
+# point budget, and pre-flight static alignment gate. Child presets (such as
+# bg_reuse_8_12.yaml) pin model.background_asset and model.background_mode.
+extends: real_capture
+name: bg_reuse_base
+
+model:
+  white_background: false
+  aabb_percentile: 2.0
+  background_mode: none
+  background_asset: ""
+
+optim:
+  lambda_dssim: 0.2
+  densify_grad_threshold_coarse: 0.0003
+  densify_grad_threshold_fine_init: 0.0003
+  densify_grad_threshold_after: 0.0003
+  appearance_mode: per_camera_affine
+  appearance_warmup_iters: 150
+  appearance_lr: 0.005
+  lambda_appearance_reg: 0.01
+  fg_init_mode: roi_pcd
+  fg_roi_pad_m: 0.05
+  fg_max_points: 80000
+  verify_bg_alignment: true
+  bg_alignment_min_psnr: 20.0

@@ -63,6 +63,8 @@ class GaussianModel:
         self._deformation_table = torch.empty(0)
         self._motion_component_logits = None
         self.motion_components = None
+        self.background_branch = None
+        self.appearance_adapter = None
         self.setup_functions()
 
     def capture(self):
@@ -164,6 +166,15 @@ class GaussianModel:
         self._opacity = nn.Parameter(opacities.requires_grad_(True))
         self.max_radii2D = torch.zeros((self.get_xyz.shape[0]), device="cuda")
         self._deformation_table = torch.gt(torch.ones((self.get_xyz.shape[0]),device="cuda"),0)
+
+    def init_from_ply_with_reset(self, path: str, spatial_lr_scale: float):
+        """Load Gaussians from an existing PLY as fresh trainable parameters (Arm B / Arm E)."""
+        self.spatial_lr_scale = spatial_lr_scale
+        self.load_ply(path)
+        self._deformation = self._deformation.to("cuda")
+        self.max_radii2D = torch.zeros((self.get_xyz.shape[0]), device="cuda")
+        self._deformation_table = torch.gt(torch.ones((self.get_xyz.shape[0]), device="cuda"), 0)
+        self._deformation_accum = torch.zeros((self.get_xyz.shape[0], 3), device="cuda")
     def training_setup(self, training_args):
         self.percent_dense = training_args.percent_dense
         self.xyz_gradient_accum = torch.zeros((self.get_xyz.shape[0], 1), device="cuda")

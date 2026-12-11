@@ -224,14 +224,19 @@ def run_colmap_calibration(ref_frame_dir, colmap_dir, colmap_bat):
         dst_img = os.path.join(images_dir, f"image{i}.jpg")
         shutil.copyfile(src_img, dst_img)
 
-    # 1. Feature extractor
+    # 1. Feature extractor (affine shape + domain-size pooling for 36-deg wide-baseline ring)
     print("Running COLMAP feature extractor...")
     cmd1 = [
         colmap_bat, "feature_extractor",
         "--database_path", db_path,
         "--image_path", images_dir,
         "--ImageReader.single_camera", "1",
-        "--ImageReader.camera_model", "SIMPLE_RADIAL"
+        "--ImageReader.camera_model", "SIMPLE_RADIAL",
+        "--ImageReader.camera_params", "1846.1,1600.0,900.0,-0.238",
+        "--FeatureExtraction.max_image_size", "4096",
+        "--SiftExtraction.max_num_features", "16384",
+        "--SiftExtraction.estimate_affine_shape", "1",
+        "--SiftExtraction.domain_size_pooling", "1",
     ]
     subprocess.run(cmd1, check=True)
 
@@ -239,7 +244,8 @@ def run_colmap_calibration(ref_frame_dir, colmap_dir, colmap_bat):
     print("Running COLMAP exhaustive matcher...")
     cmd2 = [
         colmap_bat, "exhaustive_matcher",
-        "--database_path", db_path
+        "--database_path", db_path,
+        "--FeatureMatching.guided_matching", "1",
     ]
     subprocess.run(cmd2, check=True)
 
@@ -266,6 +272,10 @@ def prepare_dataset(capture_name, colmap_source_capture=None):
     If colmap_source_capture is provided, calibration is borrowed/triangulated from it.
     """
     capture_root = REPO_ROOT / "camera_sync" / "rtsp_capture" / "synced" / capture_name
+    if not (capture_root / "synced").is_dir():
+        alt_root = REPO_ROOT / "camera_sync" / "rtsp_capture" / "recordings" / capture_name / "synced_output"
+        if (alt_root / "synced").is_dir():
+            capture_root = alt_root
     src_synced_dir = capture_root / "synced"
     dst_scene_dir = REPO_ROOT / "data" / "multipleview" / capture_name
     os.makedirs(dst_scene_dir, exist_ok=True)
@@ -301,10 +311,13 @@ def prepare_dataset(capture_name, colmap_source_capture=None):
         subprocess.run([colmap_bat, "feature_extractor", "--database_path", str(db_path), "--image_path", str(images_dir), "--ImageReader.single_camera", "1", "--ImageReader.camera_model", "SIMPLE_RADIAL"], check=True)
         subprocess.run([colmap_bat, "exhaustive_matcher", "--database_path", str(db_path)], check=True)
         
-        # Point triangulator with existing cameras
+        # Point triangulator with existing cameras (optional; fall back to baseline points on failure)
         tri_out = colmap_tmp / "triangulated"
         os.makedirs(tri_out, exist_ok=True)
-        subprocess.run([colmap_bat, "point_triangulator", "--database_path", str(db_path), "--image_path", str(images_dir), "--input_path", str(sparse_target), "--output_path", str(tri_out), "--clear_points", "1"], check=True)
+        try:
+            subprocess.run([colmap_bat, "point_triangulator", "--database_path", str(db_path), "--image_path", str(images_dir), "--input_path", str(sparse_target), "--output_path", str(tri_out), "--clear_points", "1"], check=True)
+        except subprocess.CalledProcessError as exc:
+            print(f"Warning: COLMAP point_triangulator exited {exc.returncode}; retaining baseline rig points3D.bin.")
 
         if (tri_out / "points3D.bin").exists():
             pts_tri = read_points3D_binary(tri_out / "points3D.bin")
@@ -354,8 +367,8 @@ def main():
     if args.capture == "all":
         prepare_dataset("hand_test_002")
         prepare_dataset("controler_test_01", colmap_source_capture="hand_test_002")
-    elif args.capture == "hand_test_002":
-        prepare_dataset("hand_test_002")
+    elif args.capture == "hand_test_002" or not args.colmap_source or args.colmap_source.lower() == "none":
+        prepare_dataset(args.capture, colmap_source_capture=None)
     else:
         prepare_dataset(args.capture, colmap_source_capture=args.colmap_source)
 

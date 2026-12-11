@@ -1,0 +1,8 @@
+# Arm D (compositional frozen background) preset for the 8_12 vibration series
+# using the immutable versioned background asset `assets/backgrounds/8_12_background/`.
+extends: bg_reuse_base
+name: bg_reuse_8_12
+
+model:
+  background_asset: 8_12_background
+  background_mode: compositional

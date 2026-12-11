@@ -79,6 +79,9 @@ class ModelParams(ParamGroup):
         self.deform_roi_only = False
         self.deform_roi_bbox = None
         self.holdout_cameras = []
+        self.background_asset = ""
+        self.background_mode = "none"  # "none" | "warm_start" | "frozen_geom" | "compositional"
+        self.canonical_target_ply = ""
         super().__init__(parser, "Loading Parameters", sentinel)
 
     def extract(self, args):
@@ -232,6 +235,16 @@ class OptimizationParams(ParamGroup):
         self.split_merge_eval_window = 300 # Held-out evaluation window length in iterations
         self.split_merge_min_improvement = 0.05 # Minimum held-out PSNR improvement for acceptance
         self.split_merge_cooldown_iters = 2000 # Cooldown iterations after rejection
+        # Reusable static background & per-run appearance adaptation
+        self.appearance_mode = "per_camera_affine" # "none" | "global_affine" | "per_camera_affine"
+        self.appearance_warmup_iters = 150 # Static-region appearance warmup iterations before dynamic training
+        self.appearance_lr = 0.005 # Learning rate for per-run appearance adapter
+        self.lambda_appearance_reg = 0.01 # L2 anchor regularization for appearance adapter
+        self.fg_init_mode = "roi_pcd" # "roi_pcd" | "roi_random" | "canonical_target"
+        self.fg_roi_pad_m = 0.05 # Padding around roi_bbox (m) for foreground & moving shadow margin
+        self.fg_max_points = 80000 # Max foreground/residual Gaussians in compositional mode
+        self.verify_bg_alignment = True # Enforce pre-flight static-region PSNR gate before dynamic training
+        self.bg_alignment_min_psnr = 20.0 # Minimum static-region PSNR (dB) after appearance warmup
         super().__init__(parser, "Optimization Parameters")
 
 def get_combined_args(parser : ArgumentParser):

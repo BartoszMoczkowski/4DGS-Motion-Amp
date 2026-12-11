@@ -117,5 +117,23 @@ def render_mod(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tens
         colors_precomp = override_color
         shs_final = None # parity with upstream gaussian_renderer/__init__.py (bug 20)
 
+    bg_branch = getattr(pc, "background_branch", None)
+    if bg_branch is not None:
+        cam_name = getattr(viewpoint_camera, "cam_name", None) or getattr(viewpoint_camera, "image_name", None)
+        if cam_name is not None:
+            cam_name = str(cam_name).split("_")[0]
+        xyz_bg, scales_bg, rots_bg, op_bg, shs_bg = bg_branch.get_render_tensors(
+            cam_name=cam_name,
+            appearance_adapter=getattr(pc, "appearance_adapter", None),
+            target_sh_degree=pc.max_sh_degree,
+        )
+        means3D_final = torch.cat((xyz_bg, means3D_final), dim=0)
+        scales_final = torch.cat((scales_bg, scales_final), dim=0)
+        rotations_final = torch.cat((rots_bg, rotations_final), dim=0)
+        opacity = torch.cat((op_bg, opacity), dim=0)
+        if shs_final is not None:
+            shs_final = torch.cat((shs_bg, shs_final), dim=0)
+        means2D = torch.zeros_like(means3D_final, dtype=means3D_final.dtype, requires_grad=True, device=means3D_final.device) + 0
+
     return means3D_final,means2D, scales_final, rotations_final, opacity, shs_final,colors_precomp,cov3D_precomp, raster_settings
 

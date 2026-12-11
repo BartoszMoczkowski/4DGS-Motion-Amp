@@ -150,6 +150,8 @@ def scene_reconstruction(
     motion_components=None,
     motion_components_optimizer=None,
     split_merge_controller=None,
+    appearance_optimizer=None,
+    bg_color_optimizer=None,
 ):
     first_iter = 0
 
@@ -198,13 +200,14 @@ def scene_reconstruction(
     print("data loading done")
     if opt.dataloader:
         viewpoint_stack = scene.getTrainCameras()
+        dl_workers = int(os.environ.get("FOURDGS_DATALOADER_WORKERS", "0"))
         if opt.custom_sampler is not None:
             sampler = FineSampler(viewpoint_stack)
             viewpoint_stack_loader = DataLoader(
                 viewpoint_stack,
                 batch_size=batch_size,
                 sampler=sampler,
-                num_workers=4,
+                num_workers=dl_workers,
                 collate_fn=list,
             )
             random_loader = False
@@ -213,7 +216,7 @@ def scene_reconstruction(
                 viewpoint_stack,
                 batch_size=batch_size,
                 shuffle=True,
-                num_workers=4,
+                num_workers=dl_workers,
                 collate_fn=list,
             )
             random_loader = True
@@ -303,7 +306,7 @@ def scene_reconstruction(
                         viewpoint_stack,
                         batch_size=opt.batch_size,
                         shuffle=True,
-                        num_workers=4,
+                        num_workers=int(os.environ.get("FOURDGS_DATALOADER_WORKERS", "0")),
                         collate_fn=list,
                     )
                     random_loader = True
@@ -336,6 +339,7 @@ def scene_reconstruction(
         masks = []
         has_mask = False
         render_pkg_list = []
+        bg_count = 0
         for viewpoint_cam in viewpoint_cams:
             custom_time = resolve_camera_time(viewpoint_cam, camera_offsets_module)
             if custom_time is not None:
@@ -356,6 +360,7 @@ def scene_reconstruction(
                 iteration=iteration,
             )
             render_pkg_list.append(render_pkg)
+            bg_count = int(render_pkg.get("bg_count", 0))
             image, viewspace_point_tensor, visibility_filter, radii = (
                 render_pkg["render"],
                 render_pkg["viewspace_points"],
@@ -547,6 +552,10 @@ def scene_reconstruction(
                     arm=opt.filter_loss_arm,
                 )
                 loss += opt.lambda_filter * filter_loss
+        if getattr(gaussians, "appearance_adapter", None) is not None:
+            loss += gaussians.appearance_adapter.regularization_loss(
+                lambda_reg=getattr(opt, "lambda_appearance_reg", 0.01)
+            )
         # if opt.lambda_lpips !=0:
         #     lpipsloss = lpips_loss(image_tensor,gt_image_tensor,lpips_model)
         #     loss += opt.lambda_lpips * lpipsloss
@@ -612,6 +621,8 @@ def scene_reconstruction(
             viewspace_point_tensor_grad = (
                 viewspace_point_tensor_grad + viewspace_point_tensor_list[idx].grad
             )
+        if bg_count > 0:
+            viewspace_point_tensor_grad = viewspace_point_tensor_grad[bg_count:]
         iter_end.record()
 
         with torch.no_grad():
@@ -757,10 +768,15 @@ def scene_reconstruction(
                 )
                 size_threshold = 20 if big_enabled else None
 
+                max_pts_limit = (
+                    getattr(opt, "fg_max_points", 80000)
+                    if getattr(gaussians, "background_branch", None) is not None
+                    else getattr(opt, "max_points", 360000)
+                )
                 if (
                     iteration > opt.densify_from_iter
                     and iteration % opt.densification_interval == 0
-                    and gaussians.get_xyz.shape[0] < getattr(opt, 'max_points', 360000)
+                    and gaussians.get_xyz.shape[0] < max_pts_limit
                 ):
                     gaussians.densify(
                         densify_threshold,
@@ -788,7 +804,7 @@ def scene_reconstruction(
                 # if iteration > opt.densify_from_iter and iteration % opt.densification_interval == 0 :
                 if (
                     iteration % opt.densification_interval == 0
-                    and gaussians.get_xyz.shape[0] < getattr(opt, 'max_points', 360000)
+                    and gaussians.get_xyz.shape[0] < max_pts_limit
                     and opt.add_point
                 ):
                     gaussians.grow(5, 5, scene.model_path, iteration, stage)
@@ -800,30 +816,40 @@ def scene_reconstruction(
                     torch.cuda.empty_cache()
 
             # Optimizer step
-            if iteration < opt.iterations:
+            if iteration < final_iter:
                 gaussians.optimizer.step()
                 gaussians.optimizer.zero_grad(set_to_none=True)
 
             if offsets_optimizer is not None:
                 freeze_iter = getattr(opt, "learnable_offsets_freeze_iter", 10000)
-                if iteration >= freeze_iter and iteration < opt.iterations:
+                if iteration >= freeze_iter and iteration < final_iter:
                     offsets_optimizer.step()
                     camera_offsets_module.clamp_and_anchor()
                 offsets_optimizer.zero_grad(set_to_none=True)
 
             if fourier_optimizer is not None:
                 freeze_iter = getattr(opt, "fourier_head_freeze_iter", 500)
-                if iteration >= freeze_iter and iteration < opt.iterations:
+                if iteration >= freeze_iter and iteration < final_iter:
                     fourier_optimizer.step()
                 fourier_optimizer.zero_grad(set_to_none=True)
 
             if motion_components_optimizer is not None:
-                if iteration < opt.iterations:
+                if iteration < final_iter:
                     grad_clip = getattr(opt, "motion_components_grad_clip", 0.1)
                     if grad_clip > 0:
                         torch.nn.utils.clip_grad_norm_(motion_components.parameters(), max_norm=grad_clip)
                     motion_components_optimizer.step()
                 motion_components_optimizer.zero_grad(set_to_none=True)
+
+            if appearance_optimizer is not None:
+                if iteration < final_iter:
+                    appearance_optimizer.step()
+                appearance_optimizer.zero_grad(set_to_none=True)
+
+            if bg_color_optimizer is not None:
+                if iteration < final_iter:
+                    bg_color_optimizer.step()
+                bg_color_optimizer.zero_grad(set_to_none=True)
 
             if iteration in checkpoint_iterations:
                 print("\n[ITER {}] Saving Checkpoint".format(iteration))
@@ -1066,6 +1092,75 @@ def training(
         )
         print(f"[W5] Initialized ComponentSplitMergeController (start={split_merge_controller.start_iter}, interval={split_merge_controller.interval}, K_max={split_merge_controller.max_components})")
 
+    # Reusable static background: appearance adapter + pre-flight alignment gate
+    appearance_optimizer = None
+    bg_color_optimizer = None
+    bg_branch = getattr(gaussians, "background_branch", None)
+    bg_geom_snapshot = bg_branch.geometry_snapshot() if bg_branch is not None else None
+    warm_start_xyz_init = (
+        gaussians._xyz.detach().cpu().clone()
+        if str(getattr(dataset, "background_mode", "none")) == "warm_start"
+        else None
+    )
+    if bg_branch is not None:
+        from scene.background_branch import (
+            ALIGNMENT_REPORT_FILENAME,
+            AppearanceAdapter,
+            verify_and_fit_background_alignment,
+        )
+        cam_names = []
+        if hasattr(scene, "train_camera") and hasattr(scene.train_camera, "get_camera_names"):
+            cam_names = scene.train_camera.get_camera_names()
+        app_mode = str(getattr(opt, "appearance_mode", "per_camera_affine") or "per_camera_affine")
+        adapter = AppearanceAdapter(mode=app_mode, cam_names=cam_names).cuda()
+        gaussians.appearance_adapter = adapter
+
+        bg_color_t = torch.tensor(
+            [1, 1, 1] if dataset.white_background else [0, 0, 0],
+            dtype=torch.float32,
+            device="cuda",
+        )
+        roi_bbox_eff = (
+            getattr(dataset, "deform_roi_bbox", None)
+            or getattr(opt, "roi_bbox", None)
+            or bg_branch.roi_bbox
+        )
+        align_report = verify_and_fit_background_alignment(
+            bg_branch=bg_branch,
+            appearance_adapter=adapter,
+            train_cameras=scene.getTrainCameras(),
+            pipe=pipe,
+            background_color=bg_color_t,
+            roi_bbox=roi_bbox_eff,
+            pad_m=float(getattr(opt, "fg_roi_pad_m", 0.05) or 0.05),
+            source_path=dataset.source_path,
+            warmup_iters=int(getattr(opt, "appearance_warmup_iters", 150)),
+            lr=float(getattr(opt, "appearance_lr", 0.005)),
+            lambda_reg=float(getattr(opt, "lambda_appearance_reg", 0.01)),
+            min_psnr=float(getattr(opt, "bg_alignment_min_psnr", 20.0)),
+            enforce_gate=bool(getattr(opt, "verify_bg_alignment", True)),
+            out_report_path=os.path.join(args.model_path, ALIGNMENT_REPORT_FILENAME),
+        )
+        print(
+            f"[BG-REUSE] Alignment check ({bg_branch.bg_id}): "
+            f"pre_psnr={align_report['pre_fit_mean_static_psnr']:.2f} dB -> "
+            f"post_psnr={align_report['post_fit_mean_static_psnr']:.2f} dB "
+            f"(gate_passed={align_report['gate_passed']})"
+        )
+        app_params = [p for p in adapter.parameters() if p.requires_grad]
+        if app_params:
+            appearance_optimizer = torch.optim.Adam(
+                app_params, lr=float(getattr(opt, "appearance_lr", 0.005))
+            )
+        bg_c_params = bg_branch.get_color_parameters()
+        if bg_c_params:
+            bg_color_optimizer = torch.optim.Adam(
+                [
+                    {"params": [bg_c_params[0]], "lr": opt.feature_lr, "name": "bg_f_dc"},
+                    {"params": [bg_c_params[1]], "lr": opt.feature_lr / 20.0, "name": "bg_f_rest"},
+                ]
+            )
+
     if opt.coarse_iterations > 0:
         scene_reconstruction(
             dataset,
@@ -1091,34 +1186,41 @@ def training(
             motion_components=motion_components,
             motion_components_optimizer=motion_components_optimizer,
             split_merge_controller=split_merge_controller,
+            appearance_optimizer=appearance_optimizer,
+            bg_color_optimizer=bg_color_optimizer,
         )
     else:
         print("coarse_iterations <= 0: skipping coarse stage entirely.")
-    scene_reconstruction(
-        dataset,
-        opt,
-        hyper,
-        pipe,
-        testing_iterations,
-        saving_iterations,
-        checkpoint_iterations,
-        checkpoint,
-        debug_from,
-        gaussians,
-        scene,
-        "fine",
-        tb_writer,
-        opt.iterations,
-        timer,
-        camera_offsets_module=camera_offsets_module,
-        offsets_optimizer=offsets_optimizer,
-        trajectory_loss_fn=trajectory_loss_fn,
-        fourier_head=fourier_head,
-        fourier_optimizer=fourier_optimizer,
-        motion_components=motion_components,
-        motion_components_optimizer=motion_components_optimizer,
-        split_merge_controller=split_merge_controller,
-    )
+    if opt.iterations > 0:
+        scene_reconstruction(
+            dataset,
+            opt,
+            hyper,
+            pipe,
+            testing_iterations,
+            saving_iterations,
+            checkpoint_iterations,
+            checkpoint,
+            debug_from,
+            gaussians,
+            scene,
+            "fine",
+            tb_writer,
+            opt.iterations,
+            timer,
+            camera_offsets_module=camera_offsets_module,
+            offsets_optimizer=offsets_optimizer,
+            trajectory_loss_fn=trajectory_loss_fn,
+            fourier_head=fourier_head,
+            fourier_optimizer=fourier_optimizer,
+            motion_components=motion_components,
+            motion_components_optimizer=motion_components_optimizer,
+            split_merge_controller=split_merge_controller,
+            appearance_optimizer=appearance_optimizer,
+            bg_color_optimizer=bg_color_optimizer,
+        )
+    else:
+        print("iterations <= 0: skipping fine stage (static-only training).")
     if camera_offsets_module is not None:
         try:
             offsets_file = os.path.join(args.model_path, "learned_offsets.json")
@@ -1155,6 +1257,48 @@ def training(
             print(f"[R9] Saved final FourierRigidHead: freq={summary['frequency_hz']:.3f} Hz, axis={summary['dominant_axis']}, amps={summary['amplitudes_m']}")
         except Exception as e:
             print(f"Warning: failed to save final fourier head: {e}")
+    if bg_branch is not None or str(getattr(dataset, "background_mode", "none")) != "none":
+        try:
+            bg_drift = None
+            if bg_branch is not None and bg_geom_snapshot is not None:
+                bg_drift = bg_branch.compute_geometry_drift_l2(bg_geom_snapshot)
+            elif warm_start_xyz_init is not None and gaussians._xyz.shape == warm_start_xyz_init.shape:
+                bg_drift = float(torch.norm(gaussians._xyz.detach().cpu() - warm_start_xyz_init).item())
+            trainable_n = sum(
+                p.numel()
+                for g in (gaussians.optimizer.param_groups if gaussians.optimizer is not None else [])
+                for p in g["params"]
+                if p.requires_grad
+            )
+            peak_vram_mb = (
+                round(float(torch.cuda.max_memory_allocated() / (1024 * 1024)), 2)
+                if torch.cuda.is_available()
+                else 0.0
+            )
+            reuse_summary = {
+                "background_mode": str(getattr(dataset, "background_mode", "none")),
+                "bg_id": bg_branch.bg_id if bg_branch is not None else None,
+                "bg_ply_sha256": bg_branch.ply_sha256 if bg_branch is not None else None,
+                "n_bg_points": bg_branch.num_points if bg_branch is not None else 0,
+                "n_fg_points": int(gaussians.get_xyz.shape[0]),
+                "bg_param_drift_l2": bg_drift,
+                "trainable_params": int(trainable_n),
+                "peak_vram_mb": peak_vram_mb,
+                "appearance": (
+                    gaussians.appearance_adapter.get_summary()
+                    if getattr(gaussians, "appearance_adapter", None) is not None
+                    else None
+                ),
+            }
+            with open(os.path.join(args.model_path, "bg_reuse_summary.json"), "w", encoding="utf-8") as f:
+                json.dump(reuse_summary, f, indent=2)
+            print(
+                f"[BG-REUSE] Summary: mode={reuse_summary['background_mode']}, "
+                f"bg_pts={reuse_summary['n_bg_points']}, fg_pts={reuse_summary['n_fg_points']}, "
+                f"bg_drift_l2={bg_drift}, peak_vram_mb={peak_vram_mb}"
+            )
+        except Exception as e:
+            print(f"Warning: failed to write bg_reuse_summary.json: {e}")
     _flush_training_curves(args.model_path)
 
 
@@ -1411,7 +1555,10 @@ if __name__ == "__main__":
 
         config = mmengine.Config.fromfile(args.configs)
         args = merge_hparams(args, config)
-    args.save_iterations.append(args.iterations)
+    if args.iterations > 0:
+        args.save_iterations.append(args.iterations)
+    elif args.coarse_iterations > 0 and args.coarse_iterations not in args.save_iterations:
+        args.save_iterations.append(args.coarse_iterations)
     print("Optimizing " + args.model_path)
 
     # Initialize system state (RNG)
