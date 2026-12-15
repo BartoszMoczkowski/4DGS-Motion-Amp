@@ -45,3 +45,4 @@ assets/w11_s1_*/
 hex_deform_eval/data/
 hex_deform_eval/runs/
 assets/backgrounds/
+pose_recovery/outputs/
