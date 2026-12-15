@@ -46,3 +46,7 @@ hex_deform_eval/data/
 hex_deform_eval/runs/
 assets/backgrounds/
 pose_recovery/outputs/
+
+# Native Rust visualizer build artifacts
+viz/app/target/
+viz/*.egg-info/

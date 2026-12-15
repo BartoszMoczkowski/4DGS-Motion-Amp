@@ -20,6 +20,7 @@ GROUPS = [
     "bench",
     "mlflow",
     "report",
+    "viz",
 ]
 
 PROBE = textwrap.dedent(

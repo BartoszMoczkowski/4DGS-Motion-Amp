@@ -1,0 +1,16 @@
+[project]
+name = "4dgs-viz"
+version = "0.1.0"
+description = "Interactive 4DGS + motion-segmentation visualization exporter and launcher"
+requires-python = "==3.12.12"
+dependencies = [
+    "numpy>=1.24",
+    "typer>=0.12",
+]
+
+[build-system]
+requires = ["setuptools>=61.0.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["viz_export*"]

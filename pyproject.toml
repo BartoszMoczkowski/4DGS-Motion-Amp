@@ -20,6 +20,7 @@ dependencies = [
     "camera-sync-recorder",
     "camera-sync-analyzer",
     "camera-sync-rtcp",
+    "4dgs-viz",
 ]
 
 [build-system]
@@ -79,6 +80,7 @@ mbs-bootstrap = { workspace = true, editable = true }
 "camera-sync-recorder" = { workspace = true, editable = true }
 "camera-sync-analyzer" = { workspace = true, editable = true }
 "camera-sync-rtcp" = { workspace = true, editable = true }
+"4dgs-viz" = { workspace = true, editable = true }
 # Known risk (T24): no cu126 / torch>=2.5 mmcv wheel exists on
 # download.openmmlab.com (checked 2026-10-06); this cu121/torch2.4 wheel is the
 # newest cp312 manylinux build available. mmcv is Linux-only (CUDA container).
@@ -102,4 +104,5 @@ members = [
     "camera_sync/sync_analyzer",
     "camera_sync/rtsp_capture",
     "scene-gen",
+    "viz",
 ]

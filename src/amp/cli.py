@@ -19,6 +19,7 @@ from pipeline.explore_cli import explore as explore_command
 from pipeline.reporting.cli import app as report_app
 from pipeline.tracking_cli import app as mlflow_app
 from scene_gen_cli import app as exp_app
+from viz_export.cli import app as viz_app
 
 app = typer.Typer(
     name="amp",
@@ -40,3 +41,4 @@ app.add_typer(orch_app, name="orch")
 app.add_typer(bench_app, name="bench")
 app.add_typer(mlflow_app, name="mlflow")
 app.add_typer(report_app, name="report")
+app.add_typer(viz_app, name="viz")

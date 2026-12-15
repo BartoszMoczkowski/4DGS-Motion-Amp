@@ -13,6 +13,7 @@ resolution-markers = [
 members = [
     "4dgs-core",
     "4dgs-motion-amp",
+    "4dgs-viz",
     "amp-ui",
     "camera-sync-analyzer",
     "camera-sync-display",
@@ -91,6 +92,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "4dgs-core" },
+    { name = "4dgs-viz" },
     { name = "amp-ui" },
     { name = "camera-sync-analyzer" },
     { name = "camera-sync-display" },
@@ -115,6 +117,7 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "4dgs-core", editable = "core" },
+    { name = "4dgs-viz", editable = "viz" },
     { name = "amp-ui", editable = "amp-ui" },
     { name = "camera-sync-analyzer", editable = "camera_sync/sync_analyzer" },
     { name = "camera-sync-display", editable = "camera_sync/sync_display" },
@@ -131,6 +134,21 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [{ name = "pytest", specifier = ">=8" }]
 test = [{ name = "pytest", specifier = ">=8" }]
+
+[[package]]
+name = "4dgs-viz"
+version = "0.1.0"
+source = { editable = "viz" }
+dependencies = [
+    { name = "numpy" },
+    { name = "typer" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "numpy", specifier = ">=1.24" },
+    { name = "typer", specifier = ">=0.12" },
+]
 
 [[package]]
 name = "addict"
