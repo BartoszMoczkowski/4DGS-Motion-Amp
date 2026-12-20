@@ -1,0 +1,14 @@
+# 4DGS diagnostic test on cleaned wind-tunnel lab turbine data (lab_capture_wind_7m_s_250_RPM, 96-frame window)
+# Extends lab_6_12_no_wind_100rpm_h1 with the wind_7m_s_250_RPM staged window and triangulated 3D ROI bbox
+extends: lab_6_12_no_wind_100rpm_h1
+name: lab_6_12_wind_7ms_250rpm_h1
+
+model:
+  source_path: "data/multipleview/lab_6_12_wind_7ms_250rpm_w96"
+  model_path: "output/multipleview/lab_6_12_wind_7ms_250rpm_h1"
+  deform_roi_only: true
+  deform_roi_bbox: [1.608, -1.153, 7.315, 4.115, 1.692, 12.532]
+
+train:
+  port: 6029
+  expname: "multipleview/lab_6_12_wind_7ms_250rpm_h1"

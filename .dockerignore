@@ -30,6 +30,10 @@ test_tmp/
 .devcontainer/
 LLFF/
 viseron/
+hex_deform_eval/
+viz/
+colmap/
+pose_recovery/
 
 # Large media / archives anywhere
 *.zip
@@ -55,6 +59,7 @@ camera_sync/*
 !camera_sync/recorder/pyproject.toml
 !camera_sync/sync_analyzer/pyproject.toml
 !camera_sync/rtsp_capture/pyproject.toml
+!camera_sync/lab_prep/pyproject.toml
 
 # Inside submodules/ the CUDA extension sources ARE the build input — exclude only
 # the MultiBodySync checkpoint blobs (downloaded separately per WINDOWS_SETUP.md §7).

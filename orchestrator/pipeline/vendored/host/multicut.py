@@ -25,29 +25,49 @@ from scipy.sparse import csgraph, csr_matrix
 logger = logging.getLogger(__name__)
 
 
-def extract_motion_features(traj: np.ndarray, f0: float = 10.0) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Extract complex phasor features at drive frequency f0 and normalized trajectory vectors."""
+def extract_motion_features(traj: np.ndarray, f0: Optional[float] = None) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Extract complex phasor features at drive frequency f0 (in cycles/window) and normalized trajectory vectors.
+
+    If ``f0`` is None, auto-detects the dominant non-DC FFT bin across moving trajectories.
+    Returns ``(phasors_6d, norm_phasors, norm_traj, is_moving)``.
+    """
     N, T, _ = traj.shape
+    traj_centered = traj - traj.mean(axis=1, keepdims=True)
+    disp_rms = np.sqrt(np.mean(np.sum(traj_centered ** 2, axis=-1), axis=1))
+    # Motion threshold: adaptive floor so strictly static Gaussians (0.0 disp) are cleanly flagged
+    nonzero_disp = disp_rms[disp_rms > 1e-7]
+    move_thresh = max(1e-6, float(np.percentile(nonzero_disp, 5)) * 0.25) if len(nonzero_disp) > 0 else 1e-6
+    is_moving = disp_rms > move_thresh
+
+    if f0 is None:
+        if is_moving.any() and T >= 4:
+            # Dominant non-DC frequency bin across moving trajectories
+            spec = np.abs(np.fft.rfft(traj_centered[is_moving], axis=1)).mean(axis=(0, 2))
+            if len(spec) > 1:
+                f0 = float(np.argmax(spec[1:]) + 1)
+            else:
+                f0 = 1.0
+        else:
+            f0 = 10.0
+
     t = np.arange(T)
     basis = np.exp(-2j * np.pi * f0 * t / T)
-
-    traj_centered = traj - traj.mean(axis=1, keepdims=True)
 
     phasors = np.tensordot(traj_centered, basis, axes=([1], [0]))  # (N, 3) complex
     phasors_6d = np.concatenate([phasors.real, phasors.imag], axis=1).astype(np.float32)
 
     p_norms = np.linalg.norm(phasors_6d, axis=1, keepdims=True)
     norm_phasors = np.zeros_like(phasors_6d)
-    p_valid = p_norms[:, 0] > 1e-9
+    p_valid = (p_norms[:, 0] > 1e-9) & is_moving
     norm_phasors[p_valid] = phasors_6d[p_valid] / p_norms[p_valid]
 
     traj_flat = traj_centered.reshape(N, -1)
     norms = np.linalg.norm(traj_flat, axis=1, keepdims=True)
     norm_traj = np.zeros_like(traj_flat)
-    valid = norms[:, 0] > 1e-9
+    valid = (norms[:, 0] > 1e-9) & is_moving
     norm_traj[valid] = traj_flat[valid] / norms[valid]
 
-    return phasors_6d, norm_phasors, norm_traj
+    return phasors_6d, norm_phasors, norm_traj, p_valid
 
 
 def build_multichannel_graph(
@@ -57,7 +77,7 @@ def build_multichannel_graph(
     roi_mask: Optional[np.ndarray] = None,
     k: int = 12,
     radius_max: float = 0.05,
-    f0: float = 10.0,
+    f0: Optional[float] = 10.0,
     include_lifted: bool = False,
     lifted_k: int = 4,
     lifted_min_dist: float = 0.05,
@@ -73,7 +93,11 @@ def build_multichannel_graph(
     
     d = dists[:, 1:]
     idx = indices[:, 1:]
-    valid = (d <= radius_max) & (idx < N)
+    # Scale-invariant radius floor: preserves metric 0.05m on metric scenes while preventing
+    # graph disconnection on arbitrary-scale COLMAP scenes where nn_med >> 0.01.
+    nn_med = float(np.median(d[:, 0])) if d.size > 0 else 0.0
+    eff_radius_max = max(float(radius_max), 6.0 * nn_med) if nn_med > 0 else float(radius_max)
+    valid = (d <= eff_radius_max) & (idx < N)
     
     row_idx = np.broadcast_to(np.arange(N, dtype=np.int64)[:, None], idx.shape)
     u_raw = row_idx[valid]
@@ -90,8 +114,9 @@ def build_multichannel_graph(
     # Motion and Appearance Features
     norm_phasors = None
     norm_traj = None
+    is_moving = None
     if traj is not None:
-        _, norm_phasors, norm_traj = extract_motion_features(traj, f0=f0)
+        _, norm_phasors, norm_traj, is_moving = extract_motion_features(traj, f0=f0)
 
     # Lifted long-range edges
     if include_lifted and N > 100 and norm_phasors is not None:
@@ -136,6 +161,9 @@ def build_multichannel_graph(
 
     if rgb is not None:
         d_rgb = np.linalg.norm(rgb[u] - rgb[v], axis=1).astype(np.float32)
+        if is_moving is not None:
+            # Do not split strictly-static background surfaces into hundreds of color patches
+            d_rgb[(~is_moving[u]) & (~is_moving[v])] = 0.0
     else:
         d_rgb = np.zeros(E, dtype=np.float32)
 
@@ -143,6 +171,13 @@ def build_multichannel_graph(
         d_phasor = np.linalg.norm(norm_phasors[u] - norm_phasors[v], axis=1).astype(np.float32)
         r_phasor = np.sum(norm_phasors[u] * norm_phasors[v], axis=1).astype(np.float32)
         disc_phasor = np.clip(1.0 - r_phasor, 0.0, 2.0)
+        if is_moving is not None:
+            # Two strictly-static points share identical zero motion -> 0 discrepancy (not 1.0!).
+            # A static-vs-moving pair has strong motion boundary -> 2.0 discrepancy.
+            both_static = (~is_moving[u]) & (~is_moving[v])
+            one_moving = is_moving[u] != is_moving[v]
+            disc_phasor[both_static] = 0.0
+            disc_phasor[one_moving] = 2.0
     else:
         d_phasor = np.zeros(E, dtype=np.float32)
         disc_phasor = np.zeros(E, dtype=np.float32)
@@ -150,6 +185,11 @@ def build_multichannel_graph(
     if norm_traj is not None:
         r_traj = np.sum(norm_traj[u] * norm_traj[v], axis=1).astype(np.float32)
         disc_traj = np.clip(1.0 - r_traj, 0.0, 2.0)
+        if is_moving is not None:
+            both_static = (~is_moving[u]) & (~is_moving[v])
+            one_moving = is_moving[u] != is_moving[v]
+            disc_traj[both_static] = 0.0
+            disc_traj[one_moving] = 2.0
     else:
         disc_traj = np.zeros(E, dtype=np.float32)
 
@@ -233,6 +273,20 @@ def compute_edge_logits(
     c_scale = float(w.get("c_scale", 0.18))
     p_scale = float(w.get("p_scale", 0.30))
     w_lifted = float(w.get("w_lifted", -1.0))
+
+    # Scale-adaptive fallback when using default (uncalibrated) metric weights on arbitrary-scale
+    # COLMAP scenes: if 80th-percentile local edge length exceeds default r_scale, adapt r_scale
+    # (and c_scale if color variance is larger) so local spatial affinity stays well-conditioned.
+    if weights is None and len(d_xyz) > 0:
+        local_d = d_xyz[is_lifted < 0.5] if (is_lifted < 0.5).any() else d_xyz
+        r_p80 = float(np.percentile(local_d, 80))
+        if r_p80 > r_scale:
+            r_scale = r_p80
+        local_c = d_rgb[is_lifted < 0.5] if (is_lifted < 0.5).any() else d_rgb
+        if (local_c > 1e-4).any():
+            c_p50 = float(np.percentile(local_c[local_c > 1e-4], 50))
+            if c_p50 > c_scale:
+                c_scale = c_p50 * 1.5
 
     # Spatial affinity: +intercept at d=0, 0 at d=r_scale, negative beyond
     w_spatial = intercept * (1.0 - (d_xyz / r_scale))

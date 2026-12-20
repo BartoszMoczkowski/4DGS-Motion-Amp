@@ -1,0 +1,59 @@
+# Saved baseline preset for Q:\6_12_lab_data (PF4 Periodic Phase-Fourier debanding + IDT 3D LUT + affine stabilization)
+# Verified on lab_capture_no_wind_100_RPM: 10x-28x banding reduction (33.7-45.3 -> 1.55-3.53), L_mean 78.7-85.0 across all 10 cams.
+deband:
+  enabled: true
+  sample_frames: 60
+  work_width: 480
+  work_height: 360
+  num_harmonics: 4
+  min_cycles_per_frame: 2.0
+  max_cycles_per_frame: 4.5
+  ridge_reg: 0.01
+undistort:
+  enabled: true
+  intrinsics_source: colmap_auto
+  intrinsics_file: null
+  camera_model: SIMPLE_RADIAL
+  prior_params: [1846.1, 1600.0, 900.0, -0.238]
+  alpha: 0.0
+static_mask:
+  sample_frames: 40
+  mad_threshold: 6.0
+  dilate_px: 35
+  work_width: 800
+stabilize:
+  enabled: true
+  method: affine
+  ref_frame_idx: 1
+  work_width: 1600
+  ecc_work_width: 800
+  ecc_iterations: 40
+  ecc_eps: 0.0001
+  max_shift_px: 15.0
+  large_drift_policy: trim_stable_window
+  min_stable_frames: 60
+deflicker:
+  enabled: true
+  clip_low: 4
+  clip_high: 215
+  gamma: 2.2
+  work_width: 800
+  smooth_window: 9
+  max_gain: 1.6
+  min_gain: 0.6
+color_match:
+  enabled: true
+  method: idt_3dlut
+  target: neutral_cams
+  neutral_cams: [cam08, cam09, cam10]
+  lut_size: 33
+  strength: 1.0
+  chroma_denoise: true
+  gamma: 2.2
+export:
+  output_root: Q:\6_12_lab_data_clean
+  scale: 1.0
+  jpeg_quality: 95
+  workers: 8
+  compute_offsets: true
+  reuse_rig_if_shift_lt_px: 1.0

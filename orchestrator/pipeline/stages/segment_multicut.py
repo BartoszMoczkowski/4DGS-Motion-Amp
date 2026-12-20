@@ -81,7 +81,7 @@ class SegmentMulticutStage(Stage):
         k = int(ctx.config.get("k", 12))
         radius_max = float(ctx.config.get("radius_max", 0.05))
         drive_freq = ctx.config.get("drive_freq")
-        f0 = float(drive_freq) if drive_freq is not None else 10.0
+        f0 = float(drive_freq) if drive_freq is not None else None
         use_appearance = bool(ctx.config.get("use_appearance", True))
         use_motion = bool(ctx.config.get("use_motion", True))
         lifted_edges = bool(ctx.config.get("lifted_edges", False))
@@ -150,6 +150,24 @@ class SegmentMulticutStage(Stage):
         # Postprocess small clusters
         if min_size > 1:
             labels = postprocess_min_cluster_size(xyz, labels, min_size=min_size)
+
+        # Merge disconnected strictly-static background components into a single static label (0)
+        if use_motion and traj is not None and len(labels) > 0:
+            disp_ptp = np.linalg.norm(traj.max(axis=1) - traj.min(axis=1), axis=-1)
+            uniq_l = np.unique(labels[labels >= 0])
+            static_lbls = [
+                int(l) for l in uniq_l
+                if float(np.percentile(disp_ptp[labels == l], 90)) < 1e-5
+            ]
+            if len(static_lbls) > 1:
+                static_mask = np.isin(labels, static_lbls)
+                labels[static_mask] = static_lbls[0]
+                # Re-index non-negative labels compactly (0 = largest / static background)
+                u_rem, c_rem = np.unique(labels[labels >= 0], return_counts=True)
+                order = np.argsort(-c_rem)
+                remap = {int(old): new for new, old in enumerate(u_rem[order])}
+                pos = labels >= 0
+                labels[pos] = np.array([remap[int(l)] for l in labels[pos]], dtype=labels.dtype)
 
         # Filter low opacity as floater (-1)
         if opacity is not None and opacity_thresh > 0:

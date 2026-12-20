@@ -11,6 +11,7 @@ import typer
 from amp_ui.cli import app as bench_app
 from core_cli import render as render_command
 from core_cli import train as train_command
+from lab_prep.cli import app as prep_app
 from motion_seg.cli import app as seg_app
 from omniverse_pipeline.cli import app as capture_app
 from pipeline.bg_cli import app as bg_app
@@ -28,6 +29,7 @@ app = typer.Typer(
 )
 
 app.add_typer(capture_app, name="capture")
+app.add_typer(prep_app, name="prep")
 # T26: `amp train` / `amp render` are single commands (each takes a positional argument), not
 # command groups — register core_cli's command functions directly on the root app.
 app.command("train")(train_command)

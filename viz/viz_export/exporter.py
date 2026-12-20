@@ -574,6 +574,13 @@ def export_run_bundle(
         if raw_labels.shape[0] != n_orig:
             continue
         labels_kept = raw_labels[keep_idx]
+        n_unique_parts = int(np.unique(labels_kept[labels_kept >= 0]).size)
+        if n_unique_parts >= 65535:
+            print(
+                f"[viz] Skipping track '{track_name}' ({seg_path.name}): "
+                f"{n_unique_parts} unique labels exceeds uint16 limit (65534)"
+            )
+            continue
         t_data = _compute_track_telemetry(
             labels=labels_kept,
             traj=traj_kept,

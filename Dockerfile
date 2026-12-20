@@ -56,6 +56,7 @@ COPY camera_sync/sync_display/pyproject.toml ./camera_sync/sync_display/pyprojec
 COPY camera_sync/recorder/pyproject.toml ./camera_sync/recorder/pyproject.toml
 COPY camera_sync/sync_analyzer/pyproject.toml ./camera_sync/sync_analyzer/pyproject.toml
 COPY camera_sync/rtsp_capture/pyproject.toml ./camera_sync/rtsp_capture/pyproject.toml
+COPY camera_sync/lab_prep/pyproject.toml ./camera_sync/lab_prep/pyproject.toml
 RUN ls -la /*
 
 # `docker build` never has GPU passthrough (only `docker run --gpus` does), so torch can't
